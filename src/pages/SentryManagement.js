@@ -29,6 +29,11 @@ const ERROR_COPY = {
   owner_enrollment_required: 'Enroll a P2MR owner for this node before updating its service, operator, or payout.',
   INVALID_KEY: 'One of the public keys is invalid for this operation.',
   KEY_MISMATCH: 'The selected authority does not match the on-chain registration.',
+  KEY_REUSE: 'This update reuses a protected key or address. Use separate keys for collateral, ownership, voting, and the operator, and a separate payout address.',
+  MISSING_COLLATERAL: 'The registered collateral transaction is unavailable. Restore access to its transaction history before requesting approval.',
+  COLLATERAL_MISMATCH: 'The collateral does not match the registered node or the requested update. Verify the collateral before signing.',
+  p2mr_payout_inactive: 'P2MR payout addresses become available when PQ preparation starts.',
+  p2mr_funding_inactive: 'P2MR fee inputs and change outputs become available when PQ preparation starts.',
   UNSUPPORTED_OPERATION: 'The connected protocol does not support this operation. No legacy fallback was used.',
   context_changed: 'The wallet account or network changed. Review the update again.',
   intent_changed: 'The operation details changed. Prepare and review the updated operation before signing.',
@@ -38,8 +43,9 @@ function message(error) {
   if (typeof error?.message === 'string' && error.message.startsWith('SENTRY_FEE_AUTHORIZATION_REQUIRED:')) {
     return 'Review and sign this saved operation in Pali again, then approve its network fee. No transaction has been submitted.';
   }
-  const known = ERROR_COPY[error?.code || error?.message];
-  if (known) return known;
+  const code = error?.code || error?.message;
+  const known = typeof code === 'string' && (ERROR_COPY[code] || ERROR_COPY[code.toLowerCase()]);
+  if (typeof known === 'string') return known;
   if (error?.code === 'network_error' || error?.status === 0) return 'Could not connect to the service. Check your connection and try again.';
   if (error?.status >= 500) return 'The service is temporarily unavailable. Try again.';
   // Backend error identifiers are useful for diagnostics, not as user copy.
