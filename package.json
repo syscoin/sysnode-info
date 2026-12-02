@@ -65,5 +65,8 @@
     "@testing-library/user-event": "^13.5.0",
     "axios-mock-adapter": "^2.1.0",
     "react-scripts": "5.0.1"
+  },
+  "overrides": {
+    "follow-redirects": "1.16.3"
   }
 }
