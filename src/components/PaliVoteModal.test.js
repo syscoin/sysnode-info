@@ -78,10 +78,11 @@ test.each(['account', 'provider', 'unmount'])('%s change prevents stale Pali sig
   await act(async () => { finish(fixture.response); });
   expect(votesService.submitVote).not.toHaveBeenCalled();
 });
-test('PQ capabilities remain gated with no legacy fallback', async () => {
+test('PQ votes require PQ-capable Pali before requesting a signature', async () => {
   const { service } = setup({}, (s) => s.capabilities.mockResolvedValue({ version: 1, network: 'testnet', chain: { genesisHash: 'c'.repeat(64), era: 'pq-v4' } }));
-  await screen.findByText(/Pali voting is not enabled for the PQ protocol/);
-  expect(service.connectWallet).not.toHaveBeenCalled();
+  await approve();
+  await screen.findByText(/Update Pali to a version that supports Sentry voting/);
+  expect(service.signVote).not.toHaveBeenCalled();
 });
 test('empty watch lists direct the user to public import', async () => {
   setup({}, (s) => s.nodes.mockResolvedValue([]));

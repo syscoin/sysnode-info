@@ -56,7 +56,7 @@ function validateCapabilities(value) {
   }
   return value;
 }
-const REVIEW_LABELS = { nevmAddress: 'NEVM address', service: 'Service endpoint', operatorPayoutScript: 'Operator payout script', collateral: 'Collateral output', collateralSatoshis: 'Collateral amount (satoshis)', ownerKeyId: 'Owner key identity', votingKeyId: 'Voting key identity', payoutAddress: 'Payout address', operatorRewardBasisPoints: 'Operator reward (basis points)', operatorPublicKey: 'Operator public key', pqVotingPublicKey: 'PQ voting public key', pqOwnerPublicKey: 'PQ owner public key', collateralSigningMessage: 'Collateral authorization message', previousPayoutAddress: 'Current payout address', previousVotingKeyId: 'Current voting key identity', previousOperatorPublicKey: 'Current operator public key', previousPQVotingPublicKey: 'Current PQ voting key', previousPQOwnerPublicKey: 'Current PQ owner key', reason: 'Revocation reason' };
+const REVIEW_LABELS = { nevmAddress: 'NEVM address', service: 'Service endpoint', operatorPayoutScript: 'Operator payout script', collateral: 'Collateral output', collateralSatoshis: 'Collateral amount (satoshis)', ownerKeyId: 'Owner key identity', votingKeyId: 'Voting key identity', payoutAddress: 'Payout address', operatorRewardBasisPoints: 'Operator reward (basis points)', operatorPublicKey: 'Operator public key', pqVotingCommitment: 'Voting P2MR root', pqOwnerCommitment: 'Owner P2MR root', ownerAddress: 'Successor owner address', votingAddress: 'Voting address', ownerSuccessorMode: 'Owner key update', pqOwnerDerivationNonce: 'Owner derivation nonce', collateralAddress: 'Collateral address', collateralSigningMessage: 'Collateral authorization message', previousPayoutAddress: 'Current payout address', previousVotingKeyId: 'Current voting key identity', previousOperatorPublicKey: 'Current operator public key', previousPQVotingCommitment: 'Current voting P2MR root', previousPQOwnerCommitment: 'Current owner P2MR root', reason: 'Revocation reason' };
 
 export default function SentryManagement({ service = sentryService }) {
   const [capabilities, setCapabilities] = useState(null);
@@ -162,7 +162,7 @@ export default function SentryManagement({ service = sentryService }) {
     invalidateIntent();
     await perform('Loading node', async (assertCurrent) => {
       const value = await service.context(node.network, node.proTxHash); assertCurrent();
-      setSelected(node); setContext(value); setDraft(INITIAL); setPrepared(null);
+      setSelected(node); setContext(value); setDraft(INITIAL); setManagementFields({}); setPrepared(null);
     });
   }
   async function stopWatching(node) {
@@ -192,10 +192,14 @@ export default function SentryManagement({ service = sentryService }) {
     // only once it completes, before any account-dependent data or signing.
     bindProvider(accounts);
   }
-  async function requireWalletFeeSupport(assertCurrent, operation) {
+  async function requireWalletFeeSupport(assertCurrent, operation, collateralMode) {
     const walletCaps = await service.walletCapabilities(); assertCurrent();
     assertSentryFeeSigning(walletCaps);
     if (operation && !walletCaps.operations?.includes(operation)) throw new Error('method_not_supported');
+    if (collateralMode === 'funded' && walletCaps.fundedRegistration !== true)
+      throw new Error('This Pali version cannot fund a P2MR collateral registration.');
+    if (collateralMode === 'rollover' && (walletCaps.collateralRollover !== true || !walletCaps.rolloverCollateralInputScripts?.includes('p2wpkh')))
+      throw new Error('This Pali version cannot migrate the registered collateral.');
     return walletCaps;
   }
   async function prepare(event) {
@@ -216,9 +220,12 @@ export default function SentryManagement({ service = sentryService }) {
     await perform('Waiting for operator approval in Pali', async (assertCurrent) => {
       if (!capabilities?.operations.includes(prepared?.prepared.request.operation)) throw new Error('invalid_capabilities');
       let request = prepared.prepared.request;
+      const review = prepared.prepared.review;
+      const collateralMode = request.operation === 'register' && review.authorizations?.length === 0 ? 'funded'
+        : request.operation === 'updateRegistrar' && review.fields?.collateralAddress ? 'rollover' : undefined;
       let authorization;
       for (let slot = 0; slot < 3; slot += 1) {
-        await requireWalletFeeSupport(assertCurrent, request.operation);
+        await requireWalletFeeSupport(assertCurrent, request.operation, collateralMode);
         authorization = await service.signOperation(request); assertCurrent();
         if (authorization.complete !== false) break;
         request = { ...request, transactionHex: authorization.transactionHex };
@@ -227,7 +234,7 @@ export default function SentryManagement({ service = sentryService }) {
       if (authorization.complete === false) throw new Error('Required node authorizations are incomplete. No fee transaction was signed.');
       const funded = await service.authorize(prepared.id, authorization); assertCurrent();
       setBusy('Waiting for fee approval in Pali');
-      await requireWalletFeeSupport(assertCurrent, request.operation);
+      await requireWalletFeeSupport(assertCurrent, request.operation, collateralMode);
       const signed = await service.signFees(funded.psbt); assertCurrent();
       setBusy('Submitting signed transaction');
       // No frontend retry on a timeout. The operation id remains in the
@@ -253,17 +260,25 @@ export default function SentryManagement({ service = sentryService }) {
     await perform('Preparing node operation', async (assertCurrent) => {
       if (!capabilities?.operations.includes(managementOperation) || (managementOperation !== 'register' && !selected)) throw new Error('invalid_capabilities');
       await connectForReview(assertCurrent);
-      await requireWalletFeeSupport(assertCurrent, managementOperation);
+      if ((managementFields.collateralMode === 'funded' && !canFundCollateral) || (managementFields.rollover === true && !canRollCollateral))
+        throw new Error('The verified network or collateral no longer supports this operation.');
+      await requireWalletFeeSupport(assertCurrent, managementOperation, fundedRegistration ? 'funded' : rollover ? 'rollover' : undefined);
       const funding = await service.fundingIdentity(); assertCurrent();
       const changes = {};
-      for (const key of ['service', 'ownerAddress', 'votingAddress', 'operatorPublicKey', 'pqOwnerPublicKey', 'pqVotingPublicKey', 'payoutAddress']) {
+      for (const key of ['service', 'ownerAddress', 'votingAddress', 'operatorPublicKey', 'payoutAddress']) {
         if (managementFields[key]?.trim()) changes[key] = managementFields[key].trim();
       }
-      for (const name of ['operatorPublicKey', 'pqOwnerPublicKey', 'pqVotingPublicKey']) {
-        if (changes[name]) {
-          const bytes = name === 'operatorPublicKey' && !['registerOperator', 'rotateOperator'].includes(managementOperation) ? 48 : 32;
-          if (!new RegExp(`^[0-9a-fA-F]{${bytes * 2}}$`).test(changes[name])) throw new Error(`Enter the ${bytes}-byte public key, not a private key, for ${name}.`);
-        }
+      if (changes.operatorPublicKey) {
+        const bytes = ['registerOperator', 'rotateOperator'].includes(managementOperation) ? 32 : 48;
+        if (!new RegExp(`^[0-9a-fA-F]{${bytes * 2}}$`).test(changes.operatorPublicKey)) throw new Error(`Enter the ${bytes}-byte operator public key.`);
+      }
+      if (fundedRegistration || rollover) {
+        changes.collateralAddress = (managementFields.collateralAddress || '').trim();
+        if (!changes.collateralAddress) throw new Error('Enter the new collateral P2MR address.');
+      }
+      if (rollover) {
+        changes.collateralKeyCommitment = (managementFields.collateralKeyCommitment || '').trim().toLowerCase();
+        if (!/^(?!0+$)[0-9a-f]{64}$/.test(changes.collateralKeyCommitment)) throw new Error('Enter the 32-byte public collateral key commitment.');
       }
       if (managementOperation === 'register') changes.operatorRewardBasisPoints = Number(managementFields.operatorRewardBasisPoints || 0);
       if (managementOperation === 'revoke') changes.reason = Number(managementFields.reason || 0);
@@ -276,7 +291,7 @@ export default function SentryManagement({ service = sentryService }) {
       const rate = Number(feeRate);
       if (!Number.isInteger(rate) || rate < 1 || rate > 1000) throw new Error('Fee rate must be 1 to 1000 satoshis per vbyte.');
       const result = await service.prepare({ operation: managementOperation, network: managementOperation === 'register' ? capabilities.network : selected.network, feeRate: rate,
-        ...(managementOperation === 'register' ? { collateralOutpoint: { txid: normalizeProTxHash(managementFields.collateralTxid), vout: Number(managementFields.collateralVout) } } : { proTxHash: selected.proTxHash }),
+        ...(managementOperation !== 'register' ? { proTxHash: selected.proTxHash } : fundedRegistration ? {} : { collateralOutpoint: { txid: normalizeProTxHash(managementFields.collateralTxid), vout: Number(managementFields.collateralVout) } }),
         changes, ...funding }); assertCurrent();
       setPrepared(result);
     });
@@ -321,6 +336,11 @@ export default function SentryManagement({ service = sentryService }) {
   }
   const request = prepared?.prepared;
   const pq = capabilities?.chain.era === 'pq-v4';
+  const canFundCollateral = managementOperation === 'register' && pq && capabilities?.fundedRegistration === true;
+  const fundedRegistration = canFundCollateral && managementFields.collateralMode === 'funded';
+  const canRollCollateral = managementOperation === 'updateRegistrar' && capabilities?.collateralRollover === true &&
+    context?.node?.rolloverCollateralInputScript === 'p2wpkh';
+  const rollover = canRollCollateral && managementFields.rollover === true;
   const managementField = (name, labelText, options = {}) => <label key={name}>{labelText}<input value={managementFields[name] || ''} onChange={(event) => managementChange(name, event.target.value)} disabled={!!busy} {...options} /></label>;
   return <>
     <PageMeta title="Sentry Node management" description="Manage your on-chain Sentry Node registration with local signing in Pali." />
@@ -351,28 +371,38 @@ export default function SentryManagement({ service = sentryService }) {
         <p>Node ownership, collateral and operator authority are separate roles. Every required role must approve in Pali before the fee transaction is signed.</p>
         {!capabilities ? <p>Protocol-specific fields are unavailable until the configured network has been verified.</p> : <form onSubmit={prepareManagement}>
           <label>Operation<select value={managementOperation} onChange={(event) => { invalidateIntent(); setManagementOperation(event.target.value); setManagementFields({}); }} disabled={!!busy}>
-            <option value="register">Register a node using existing collateral</option><option value="updateRegistrar">Update owner-authorized registration</option><option value="registerOperator">Enroll or recover a PQ operator</option><option value="rotateOperator">Rotate an active PQ operator</option><option value="revoke">Revoke operator</option>
+            <option value="register">Register a node</option><option value="updateRegistrar">Update owner-authorized registration</option><option value="registerOperator">Enroll or recover a PQ operator</option><option value="rotateOperator">Rotate an active PQ operator</option><option value="revoke">Revoke operator</option>
           </select></label>
           {managementOperation !== 'register' && <p>{selected ? `Selected node: ${selected.label || selected.proTxHash}` : 'Select a node from your watch list first.'}</p>}
           {managementOperation === 'register' && <>
-            {managementField('collateralTxid', 'Collateral transaction ID', { required: true, maxLength: 64 })}
-            {managementField('collateralVout', 'Collateral output index', { required: true, type: 'number', min: 0, max: 4294967295, step: 1 })}
+            {canFundCollateral && <label>Collateral source<select value={managementFields.collateralMode || 'existing'} onChange={event => managementChange('collateralMode', event.target.value)} disabled={!!busy}>
+              <option value="existing">Existing ECDSA collateral output</option>
+              <option value="funded">Fund a new P2MR collateral output</option>
+            </select></label>}
+            {fundedRegistration ? managementField('collateralAddress', 'New collateral P2MR address', {required:true}) : <>
+              {managementField('collateralTxid', 'Collateral transaction ID', { required: true, maxLength: 64 })}
+              {managementField('collateralVout', 'Collateral output index', { required: true, type: 'number', min: 0, max: 4294967295, step: 1 })}
+            </>}
             {managementField('service', 'Public service IP and port', { required: true })}
-            {managementField('ownerAddress', 'Owner address (separate from collateral)', { required: true })}
-            {managementField('votingAddress', 'Voting address (separate from collateral)', { required: true })}
+            {managementField('ownerAddress', pq ? 'Owner P2MR address' : 'Owner address (separate from collateral)', { required: true })}
+            {managementField('votingAddress', pq ? 'Voting P2MR address' : 'Voting address (separate from collateral)', { required: true })}
             {managementField('operatorRewardBasisPoints', 'Operator reward (basis points, 100 = 1%)', { type: 'number', min: 0, max: 10000, step: 1 })}
+          </>}
+          {canRollCollateral && <label><input type="checkbox" checked={rollover} onChange={event => managementChange('rollover',event.target.checked)} disabled={!!busy}/>Move the existing collateral to P2MR and retain node seniority</label>}
+          {rollover && <>
+            {managementField('collateralAddress','Replacement collateral P2MR address',{required:true})}
+            {managementField('collateralKeyCommitment','Public collateral key commitment',{required:true,maxLength:64})}
+            <p>Enter the address and key commitment from the replacement collateral custodian.</p>
           </>}
           {(managementOperation === 'register' || managementOperation === 'updateRegistrar') && <>
             {managementField('payoutAddress', managementOperation === 'register' ? 'Payout address' : 'New payout address (leave blank to keep)', { required: managementOperation === 'register' })}
             {!pq && managementField('operatorPublicKey', managementOperation === 'register' ? 'Operator BLS public key' : 'New operator BLS public key (leave blank to keep)', { required: managementOperation === 'register', maxLength: 96 })}
             {managementOperation === 'updateRegistrar' && managementField('votingAddress', 'New voting address (leave blank to keep)')}
-            {(pq || (capabilities?.preparationActive && managementOperation === 'updateRegistrar')) && <>
-              {managementField('pqOwnerPublicKey', managementOperation === 'register' ? 'Owner PQ public key' : 'New owner PQ public key (leave blank to keep)', { required: managementOperation === 'register', maxLength: 64 })}
-              {managementField('pqVotingPublicKey', managementOperation === 'register' ? 'Voting PQ public key' : 'New voting PQ public key (leave blank to keep)', { required: managementOperation === 'register', maxLength: 64 })}
-              <p>PQ operator keys use “Enroll or recover a PQ operator” and “Rotate an active PQ operator”, not a legacy BLS update.</p>
-            </>}
+            {(pq || capabilities?.preparationActive) && managementOperation === 'updateRegistrar' &&
+              managementField('ownerAddress', 'Successor owner P2MR address (leave blank for automatic rotation)')}
           </>}
           {(managementOperation === 'registerOperator' || managementOperation === 'rotateOperator') && <>
+            {managementField('ownerAddress', 'Successor owner P2MR address (leave blank for automatic rotation)')}
             {managementField('operatorPublicKey', 'New PQ operator public key', { required: true, maxLength: 64 })}
             {managementField('keyVersion', 'New global key version', { required: true, type: 'number', min: 1, max: 4294967295, step: 1 })}
             {managementField('childKeyCommitment', 'Public child-key commitment from the node operator tool', { required: true, maxLength: 160 })}
