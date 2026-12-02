@@ -95,7 +95,7 @@ test('PQ votes require PQ-capable Pali before requesting a signature', async () 
     s.capabilities.mockResolvedValue({ ...capabilities, chain });
     s.votingContext.mockResolvedValue({ ...context, chain, signingBlock: { hash: 'b'.repeat(64), height: 1442 },
       nodes: context.nodes.map((node) => ({ ...node, votingKeyId: 'e'.repeat(64), votingKeyVersion: 1,
-        votingKeyActivatedHeight: 1440, ownerEnrolledHeight: 1440 })) });
+        votingKeyActivatedHeight: 1440, ownerEnrolledHeight: 1440, ownerCommitment: 'ce'.repeat(32) })) });
   });
   await approve();
   await screen.findByText(/Update Pali to a version that supports Sentry voting/);

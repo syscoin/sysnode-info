@@ -36,7 +36,7 @@ export function buildPaliVoteRequest(capabilities, context, proposalHash, outcom
   const byHash = new Map(); const outpoints = new Set();
   for (const node of context.nodes) {
     if (!HASH.test(node?.proTxHash || '') || byHash.has(node.proTxHash) || node.valid !== true || !validOutpoint(node.collateralOutpoint) || !(pq ? HASH : KEY_ID).test(node.votingKeyId || '') || outpoints.has(outpointId(node.collateralOutpoint))) invalid();
-    if (pq && (!Number.isInteger(node.votingKeyVersion) || node.votingKeyVersion < 1 || node.votingKeyVersion > 0xffffffff ||
+    if (pq && (!HASH.test(node.ownerCommitment || '') || !Number.isInteger(node.votingKeyVersion) || node.votingKeyVersion < 1 || node.votingKeyVersion > 0xffffffff ||
         !Number.isSafeInteger(node.ownerEnrolledHeight) || node.ownerEnrolledHeight < 0 || node.ownerEnrolledHeight > context.signingBlock.height ||
         !Number.isInteger(node.votingKeyActivatedHeight) || node.votingKeyActivatedHeight < 0 || node.votingKeyActivatedHeight > context.signingBlock.height)) invalid();
     byHash.set(node.proTxHash, node); outpoints.add(outpointId(node.collateralOutpoint));

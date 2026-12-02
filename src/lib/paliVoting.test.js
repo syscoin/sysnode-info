@@ -52,9 +52,11 @@ test('a PQ vote from Pali is accepted only for its registered delegate and check
   const chain = {genesisHash:'11'.repeat(32),era:'pq-v4'};
   const caps = {...capabilities,chain};
   const registered = {proTxHash:'33'.repeat(32),collateralOutpoint:{txid:'44'.repeat(32),vout:1},
-    votingKeyId:sentryP2MRRoot(chain.genesisHash,'voting',key.publicKey),votingKeyVersion:4,votingKeyActivatedHeight:1700,ownerEnrolledHeight:1650,valid:true};
+    votingKeyId:sentryP2MRRoot(chain.genesisHash,'voting',key.publicKey),votingKeyVersion:4,votingKeyActivatedHeight:1700,ownerEnrolledHeight:1650,ownerCommitment:'cd'.repeat(32),valid:true};
   const context = {chain,proposalHash:'22'.repeat(32),now:1700000000,signingBlock:{hash:'12345678'.repeat(8),height:1805},nodes:[registered]};
   const request = buildPaliVoteRequest(caps,context,context.proposalHash,'yes',[registered.proTxHash]);
+  const missingOwner = { ...context, nodes: [{ ...registered, ownerCommitment: undefined }] };
+  expect(() => buildPaliVoteRequest(caps, missingOwner, context.proposalHash, 'yes', [registered.proTxHash])).toThrow();
   const tooLate = { ...context, nodes: [{ ...registered, ownerEnrolledHeight: context.signingBlock.height + 1 }] };
   expect(() => buildPaliVoteRequest(caps,tooLate,context.proposalHash,'yes',[registered.proTxHash])).toThrow();
   const signed = await signSentryGovernanceVote(request,context,registered.proTxHash,key);
@@ -65,6 +67,9 @@ test('a PQ vote from Pali is accepted only for its registered delegate and check
   expect(envelope[74]).toBe(0xc2);
   const response={...request,votes:[signed]};
   expect((await validatePaliVoteResponse(response,request,context)).entries[0].voteSig).toBe(signed.voteSig);
+  const reusedOwner = sentryP2MRRoot(chain.genesisHash, 'owner', key.publicKey);
+  const rotated = { ...context, nodes: [{ ...registered, ownerCommitment: reusedOwner }] };
+  await expect(validatePaliVoteResponse(response, request, rotated)).rejects.toThrow('invalid_wallet_vote');
   const wrongVersion = Buffer.from(envelope);
   wrongVersion[74] = 0xc0;
   await expect(validatePaliVoteResponse({...response, votes:[{...signed, voteSig:wrongVersion.toString('base64')}]}, request,context)).rejects.toThrow('invalid_wallet_vote');
