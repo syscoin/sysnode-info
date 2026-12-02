@@ -26,6 +26,7 @@ const ERROR_COPY = {
   no_unreserved_fee_funds: 'No confirmed fee funds are available outside protected node collateral. Fund the connected fee account first.',
   collateral_already_registered: 'This collateral already belongs to a registered node. Manage that node instead.',
   collateral_not_confirmed_or_spent: 'Collateral must be confirmed and unspent before registration.',
+  owner_enrollment_required: 'Enroll a P2MR owner for this node before updating its service, operator, or payout.',
   INVALID_KEY: 'One of the public keys is invalid for this operation.',
   KEY_MISMATCH: 'The selected authority does not match the on-chain registration.',
   UNSUPPORTED_OPERATION: 'The connected protocol does not support this operation. No legacy fallback was used.',
@@ -206,6 +207,7 @@ export default function SentryManagement({ service = sentryService }) {
     event.preventDefault();
     await perform('Preparing update', async (assertCurrent) => {
       if (!capabilities?.operations.includes('updateService') || !selected) throw new Error('invalid_capabilities');
+      if (needsOwnerEnrollment) throw new Error('owner_enrollment_required');
       const changes = serviceChanges(draft);
       await connectForReview(assertCurrent);
       await requireWalletFeeSupport(assertCurrent, 'updateService');
@@ -259,6 +261,8 @@ export default function SentryManagement({ service = sentryService }) {
     event.preventDefault();
     await perform('Preparing node operation', async (assertCurrent) => {
       if (!capabilities?.operations.includes(managementOperation) || (managementOperation !== 'register' && !selected)) throw new Error('invalid_capabilities');
+      if (needsOwnerEnrollment && managementOperation !== 'register' &&
+          (!firstOwnerEnrollment || !managementFields.ownerAddress?.trim())) throw new Error('owner_enrollment_required');
       await connectForReview(assertCurrent);
       if ((managementFields.collateralMode === 'funded' && !canFundCollateral) || (managementFields.rollover === true && !canRollCollateral))
         throw new Error('The verified network or collateral no longer supports this operation.');
@@ -336,6 +340,8 @@ export default function SentryManagement({ service = sentryService }) {
   }
   const request = prepared?.prepared;
   const pq = capabilities?.chain.era === 'pq-v4';
+  const needsOwnerEnrollment = !!context?.node && (pq || context.chain?.era === 'pq-v4') && !context.node.pqOwnerRecord;
+  const firstOwnerEnrollment = needsOwnerEnrollment && managementOperation === 'updateRegistrar';
   const canFundCollateral = managementOperation === 'register' && pq && capabilities?.fundedRegistration === true;
   const fundedRegistration = canFundCollateral && managementFields.collateralMode === 'funded';
   const canRollCollateral = managementOperation === 'updateRegistrar' && capabilities?.collateralRollover === true &&
@@ -371,7 +377,7 @@ export default function SentryManagement({ service = sentryService }) {
         <p>Node ownership, collateral and operator authority are separate roles. Every required role must approve in Pali before the fee transaction is signed.</p>
         {!capabilities ? <p>Protocol-specific fields are unavailable until the configured network has been verified.</p> : <form onSubmit={prepareManagement}>
           <label>Operation<select value={managementOperation} onChange={(event) => { invalidateIntent(); setManagementOperation(event.target.value); setManagementFields({}); }} disabled={!!busy}>
-            <option value="register">Register a node</option><option value="updateRegistrar">Update owner-authorized registration</option><option value="registerOperator">Enroll or recover a PQ operator</option><option value="rotateOperator">Rotate an active PQ operator</option><option value="revoke">Revoke operator</option>
+            <option value="register">Register a node</option><option value="updateRegistrar">{needsOwnerEnrollment ? 'Enroll the first P2MR owner' : 'Update owner-authorized registration'}</option><option value="registerOperator" disabled={needsOwnerEnrollment}>Enroll or recover a PQ operator</option><option value="rotateOperator" disabled={needsOwnerEnrollment}>Rotate an active PQ operator</option><option value="revoke" disabled={needsOwnerEnrollment}>Revoke operator</option>
           </select></label>
           {managementOperation !== 'register' && <p>{selected ? `Selected node: ${selected.label || selected.proTxHash}` : 'Select a node from your watch list first.'}</p>}
           {managementOperation === 'register' && <>
@@ -395,11 +401,12 @@ export default function SentryManagement({ service = sentryService }) {
             <p>Enter the address and key commitment from the replacement collateral custodian.</p>
           </>}
           {(managementOperation === 'register' || managementOperation === 'updateRegistrar') && <>
-            {managementField('payoutAddress', managementOperation === 'register' ? 'Payout address' : 'New payout address (leave blank to keep)', { required: managementOperation === 'register' })}
-            {!pq && managementField('operatorPublicKey', managementOperation === 'register' ? 'Operator BLS public key' : 'New operator BLS public key (leave blank to keep)', { required: managementOperation === 'register', maxLength: 96 })}
-            {managementOperation === 'updateRegistrar' && managementField('votingAddress', 'New voting address (leave blank to keep)')}
-            {(pq || capabilities?.preparationActive) && managementOperation === 'updateRegistrar' &&
-              managementField('ownerAddress', 'Successor owner P2MR address (leave blank for automatic rotation)')}
+            {!firstOwnerEnrollment && managementField('payoutAddress', managementOperation === 'register' ? 'Payout address' : 'New payout address (leave blank to keep)', { required: managementOperation === 'register' })}
+            {!pq && !firstOwnerEnrollment && managementField('operatorPublicKey', managementOperation === 'register' ? 'Operator BLS public key' : 'New operator BLS public key (leave blank to keep)', { required: managementOperation === 'register', maxLength: 96 })}
+            {managementOperation === 'updateRegistrar' && (!firstOwnerEnrollment || context.node.pqVotingCommitment === undefined) &&
+              managementField('votingAddress', firstOwnerEnrollment ? 'First voting P2MR address (optional)' : 'New voting address (leave blank to keep)')}
+            {(pq || firstOwnerEnrollment || capabilities?.preparationActive) && managementOperation === 'updateRegistrar' &&
+              managementField('ownerAddress', firstOwnerEnrollment ? 'First owner P2MR address' : 'Successor owner P2MR address (leave blank for automatic rotation)', { required: firstOwnerEnrollment })}
           </>}
           {(managementOperation === 'registerOperator' || managementOperation === 'rotateOperator') && <>
             {managementField('ownerAddress', 'Successor owner P2MR address (leave blank for automatic rotation)')}
@@ -410,7 +417,7 @@ export default function SentryManagement({ service = sentryService }) {
           </>}
           {managementOperation === 'revoke' && <label>Revocation reason<select value={managementFields.reason || '0'} onChange={(event) => managementChange('reason', event.target.value)} disabled={!!busy}><option value="0">Unspecified</option><option value="1">Termination of service</option><option value="2">Compromised keys</option><option value="3">Change of keys</option></select></label>}
           {managementOperation === 'revoke' && <p className="auth-alert auth-alert--error">Revocation disables the node operator. It does not spend or transfer the collateral.</p>}
-          <button className="button button--primary" disabled={!!busy || !capabilities?.operations?.includes(managementOperation) || (managementOperation !== 'register' && !selected)}>Prepare operation</button>
+          <button className="button button--primary" disabled={!!busy || !capabilities?.operations?.includes(managementOperation) || (managementOperation !== 'register' && (!selected || (needsOwnerEnrollment && !firstOwnerEnrollment)))}>Prepare operation</button>
         </form>}
       </details>
       <div className="auth-card"><h2>Your nodes</h2>
@@ -424,7 +431,7 @@ export default function SentryManagement({ service = sentryService }) {
         {context.node.poseBanHeight >= 0 && <p className="auth-alert">This node requires service recovery. Set its public IP and port, keeping the NEVM address unchanged. After confirmation, you can update NEVM separately.</p>}
         <button type="button" className="button button--ghost" disabled={!!busy} onClick={linkNode}>Link node to Pali</button>
         <p>Pali independently verifies the node and asks before saving its public metadata. If this wallet owns the collateral, Pali protects that exact output. Import signing keys directly in Pali, never here.</p>
-        <form onSubmit={prepare}>
+        {needsOwnerEnrollment ? <p>{ERROR_COPY.owner_enrollment_required} Choose “Enroll the first P2MR owner” under Registration and authority management.</p> : <form onSubmit={prepare}>
           <label>NEVM address<select value={draft.nevmMode} onChange={field('nevmMode')} disabled={!!busy}><option value="keep">Keep current registration</option><option value="set">Add or update address</option><option value="remove">Remove registration</option></select></label>
           {draft.nevmMode === 'set' && <label>New NEVM address<input value={draft.nevmAddress} onChange={field('nevmAddress')} placeholder="0x…" maxLength={42} spellCheck="false" required /></label>}
           {draft.nevmMode === 'remove' && <p className="auth-alert auth-alert--error">This explicitly unregisters the NEVM address. It is not the same as leaving the field unchanged.</p>}
@@ -433,7 +440,7 @@ export default function SentryManagement({ service = sentryService }) {
           <label>Operator payout<select value={draft.payoutMode} onChange={field('payoutMode')} disabled={!!busy}><option value="keep">Keep current payout</option><option value="set">Update payout address</option><option value="remove">Remove operator payout</option></select></label>
           {draft.payoutMode === 'set' && <label>New payout address<input value={draft.payout} onChange={field('payout')} required /></label>}
           <button className="button button--primary" disabled={!!busy || !capabilities?.operations?.includes('updateService')}>Prepare update</button>
-        </form>
+        </form>}
       </div>}
       {request && <div className="auth-card" aria-label="Review node update"><h2>Review before signing</h2>
         <dl>{Object.entries(request.review.changes || {}).map(([name, change]) => <React.Fragment key={name}><dt>{REVIEW_LABELS[name] || name}</dt><dd>{change.previous || 'Unregistered'} → {change.next || 'Unregistered'}</dd></React.Fragment>)}{Object.entries(request.review.fields || {}).filter(([, value]) => value !== '').map(([name, value]) => <React.Fragment key={name}><dt>{REVIEW_LABELS[name] || name}</dt><dd>{value}</dd></React.Fragment>)}<dt>Network fee (satoshis)</dt><dd>{request.review.feeSatoshis}</dd></dl>

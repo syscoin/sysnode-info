@@ -36,6 +36,7 @@ export function buildPaliVoteRequest(capabilities, context, proposalHash, outcom
   for (const node of context.nodes) {
     if (!HASH.test(node?.proTxHash || '') || byHash.has(node.proTxHash) || node.valid !== true || !validOutpoint(node.collateralOutpoint) || !(pq ? HASH : KEY_ID).test(node.votingKeyId || '') || outpoints.has(outpointId(node.collateralOutpoint))) invalid();
     if (pq && (!Number.isInteger(node.votingKeyVersion) || node.votingKeyVersion < 1 || node.votingKeyVersion > 0xffffffff ||
+        !Number.isSafeInteger(node.ownerEnrolledHeight) || node.ownerEnrolledHeight < 0 || node.ownerEnrolledHeight > context.signingBlock.height ||
         !Number.isInteger(node.votingKeyActivatedHeight) || node.votingKeyActivatedHeight < 0 || node.votingKeyActivatedHeight > context.signingBlock.height)) invalid();
     byHash.set(node.proTxHash, node); outpoints.add(outpointId(node.collateralOutpoint));
   }
@@ -87,6 +88,7 @@ export function paliVotingError(error) {
     invalid_wallet_vote: 'Pali returned a vote that did not match this review. Nothing was submitted.',
     network_mismatch: 'The node service and wallet must use the same Syscoin network.',
     invalid_voting_context: 'The service could not verify this voting batch. Reload the nodes and try again.',
+    owner_not_enrolled_at_signing_block: 'Each selected node needs a confirmed P2MR owner at the vote’s signing block. A new owner enrollment needs six further blocks.',
     KEY_MISMATCH: 'Pali does not hold every selected node’s registered voting key. Select only nodes whose voting keys you imported into Pali.',
     MISSING_KEY: 'A selected voting key is not imported into Pali. Import it in Pali or select fewer nodes.',
     context_changed: 'The account or network changed. Reload and review the vote again.',

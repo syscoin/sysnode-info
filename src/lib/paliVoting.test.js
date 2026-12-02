@@ -51,9 +51,11 @@ test('a PQ vote from Pali is accepted only for its registered delegate and check
   const chain = {genesisHash:'11'.repeat(32),era:'pq-v4'};
   const caps = {...capabilities,chain};
   const registered = {proTxHash:'33'.repeat(32),collateralOutpoint:{txid:'44'.repeat(32),vout:1},
-    votingKeyId:sentryP2MRRoot(chain.genesisHash,'voting',key.publicKey),votingKeyVersion:4,votingKeyActivatedHeight:1700,valid:true};
+    votingKeyId:sentryP2MRRoot(chain.genesisHash,'voting',key.publicKey),votingKeyVersion:4,votingKeyActivatedHeight:1700,ownerEnrolledHeight:1650,valid:true};
   const context = {chain,proposalHash:'22'.repeat(32),now:1700000000,signingBlock:{hash:'12345678'.repeat(8),height:1805},nodes:[registered]};
   const request = buildPaliVoteRequest(caps,context,context.proposalHash,'yes',[registered.proTxHash]);
+  const tooLate = { ...context, nodes: [{ ...registered, ownerEnrolledHeight: context.signingBlock.height + 1 }] };
+  expect(() => buildPaliVoteRequest(caps,tooLate,context.proposalHash,'yes',[registered.proTxHash])).toThrow();
   const signed = await signSentryGovernanceVote(request,context,registered.proTxHash,key);
   expect(signed.signatureHash).toBe('59614e2c043885d0a32fbe9ea4bb8c620ac4c04f9af3df9889efc43c72ee62f9');
   const envelope = Buffer.from(signed.voteSig, 'base64');

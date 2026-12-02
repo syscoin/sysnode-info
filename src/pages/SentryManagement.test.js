@@ -530,11 +530,31 @@ test('P2WPKH collateral rollover preserves the selected node and sends the repla
   await waitFor(()=>expect(service.prepare).toHaveBeenCalledWith(expect.objectContaining({operation:'updateRegistrar',proTxHash:HASH,changes:{collateralAddress:'p2mr-collateral',collateralKeyCommitment:'12'.repeat(32)}})));
 });
 
+test('an unmigrated node can enroll its first P2MR owner while service, operator and payout changes stay unavailable', async () => {
+  const service = makeService();
+  const chain = { ...current.chain, era: 'pq-v4' };
+  service.capabilities.mockResolvedValue({ version: 1, network: 'testnet', chain, operations: ['updateRegistrar', 'updateService', 'registerOperator', 'rotateOperator', 'revoke'] });
+  service.context.mockResolvedValue({ ...current, chain, node: { ...current.node, pqVotingCommitment: '00'.repeat(32) } });
+  service.walletCapabilities.mockResolvedValue({ operations: ['updateRegistrar'], feeSigning: FEE_SIGNING });
+  render(<MemoryRouter><SentryManagement service={service}/></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: /My test node/ }));
+  await screen.findByRole('button', { name: 'Link node to Pali' });
+  expect(screen.queryByRole('button', { name: 'Prepare update' })).toBeNull();
+  fireEvent.click(screen.getByText('Registration and authority management'));
+  expect(screen.getByRole('option', { name: 'Enroll or recover a PQ operator' })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('Operation'), { target: { value: 'updateRegistrar' } });
+  expect(screen.queryByLabelText(/New payout address/)).toBeNull();
+  expect(screen.queryByLabelText(/First voting P2MR address/)).toBeNull();
+  fireEvent.change(screen.getByLabelText('First owner P2MR address'), { target: { value: 'new-owner-p2mr' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Prepare operation' }));
+  await waitFor(() => expect(service.prepare).toHaveBeenCalledWith(expect.objectContaining({ operation: 'updateRegistrar', changes: { ownerAddress: 'new-owner-p2mr' } })));
+});
+
 test('an enrolled owner binds an operator installation before the new operator approves and fees are signed', async () => {
   const service = makeService();
   const chain={...current.chain,era:'pq-v4'};
   service.capabilities.mockResolvedValue({version:1,network:'testnet',chain,operations:['registerOperator']});
-  service.context.mockResolvedValue({...current,chain});
+  service.context.mockResolvedValue({...current,chain,node:{...current.node,pqOwnerRecord:{commitment:'ca'.repeat(32),keyVersion:1,activatedHeight:5}}});
   service.walletCapabilities.mockResolvedValue({operations:['registerOperator'],feeSigning:FEE_SIGNING});
   service.prepare.mockResolvedValue({id:'op',prepared:{request:{operation:'registerOperator',version:1,chain,transactionHex:'blinded'},review:{fields:{ownerSuccessorMode:'automatic'},feeSatoshis:'10',authorizations:[{role:'owner',id:'owner'},{role:'operator',id:'newOperator'}]}}});
   service.signOperation.mockResolvedValueOnce({complete:false,transactionHex:'owner-authorized'}).mockResolvedValueOnce({complete:true,transactionHex:'owner-and-operator'});
