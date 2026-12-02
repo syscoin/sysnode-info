@@ -55,9 +55,16 @@ test('a PQ vote from Pali is accepted only for its registered delegate and check
   const context = {chain,proposalHash:'22'.repeat(32),now:1700000000,signingBlock:{hash:'12345678'.repeat(8),height:1805},nodes:[registered]};
   const request = buildPaliVoteRequest(caps,context,context.proposalHash,'yes',[registered.proTxHash]);
   const signed = await signSentryGovernanceVote(request,context,registered.proTxHash,key);
-  expect(signed.signatureHash).toBe('aaea8b96750358203d1548985392f504a4d8118fa7c0de1fcb62546e71cd1634');
+  expect(signed.signatureHash).toBe('59614e2c043885d0a32fbe9ea4bb8c620ac4c04f9af3df9889efc43c72ee62f9');
+  const envelope = Buffer.from(signed.voteSig, 'base64');
+  expect(envelope.length).toBe(7963);
+  expect(Array.from(envelope.subarray(0, 2))).toEqual([1, 1]);
+  expect(envelope[74]).toBe(0xc2);
   const response={...request,votes:[signed]};
   expect((await validatePaliVoteResponse(response,request,context)).entries[0].voteSig).toBe(signed.voteSig);
+  const wrongVersion = Buffer.from(envelope);
+  wrongVersion[74] = 0xc0;
+  await expect(validatePaliVoteResponse({...response, votes:[{...signed, voteSig:wrongVersion.toString('base64')}]}, request,context)).rejects.toThrow('invalid_wallet_vote');
   await expect(validatePaliVoteResponse(response,request,{...context,signingBlock:{...context.signingBlock,hash:'ba'.repeat(32)}})).rejects.toThrow('invalid_wallet_vote');
   await expect(validatePaliVoteResponse(response,request,{...context,nodes:[{...registered,votingKeyId:'ab'.repeat(32)}]})).rejects.toThrow('invalid_wallet_vote');
 }, 120000);
