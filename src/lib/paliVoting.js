@@ -27,7 +27,8 @@ export function publicWatchedVotingNodes(value, network) {
 export function buildPaliVoteRequest(capabilities, context, proposalHash, outcome, selected) {
   validateVotingCapabilities(capabilities);
   if (!HASH.test(proposalHash) || !['yes', 'no', 'abstain'].includes(outcome) || !Array.isArray(selected) || !selected.length || selected.length > PALI_VOTE_LIMIT || new Set(selected).size !== selected.length) invalid();
-  if (context?.chain?.genesisHash !== capabilities.chain.genesisHash || context.chain.era !== capabilities.chain.era || context.proposalHash !== proposalHash) invalid('network_mismatch');
+  if (context?.chain?.genesisHash !== capabilities.chain.genesisHash || context.proposalHash !== proposalHash) invalid('network_mismatch');
+  if (!['legacy-v3', 'pq-v4'].includes(context.chain.era)) invalid();
   if (!Number.isSafeInteger(context.now) || context.now < 0 || !Array.isArray(context.nodes) || context.nodes.length !== selected.length) invalid();
   const pq = context.chain.era === 'pq-v4';
   if (pq && (!HASH.test(context.signingBlock?.hash || '') || !Number.isSafeInteger(context.signingBlock?.height) ||

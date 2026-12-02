@@ -89,9 +89,9 @@ export default function PaliVoteModal({ proposal, onClose, onBack, onReloadPropo
       // connection, before resolving any account-dependent review or signing.
       bindProvider();
       const wallet = await service.walletCapabilities(); if (!current()) return;
-      requireWalletVotingCapability(wallet, capabilities.chain.era);
       const context = await service.votingContext(capabilities.network, proposalHash, selectedIds); if (!current()) return;
       const request = buildPaliVoteRequest(capabilities, context, proposalHash, outcome, selectedIds);
+      requireWalletVotingCapability(wallet, request.chain.era);
       setVerifiedName(String(context.proposal?.name || '').slice(0, 160));
       const signed = await service.signVote(request); if (!current()) return;
       const payload = await validatePaliVoteResponse(signed, request, context); if (!current()) return;
