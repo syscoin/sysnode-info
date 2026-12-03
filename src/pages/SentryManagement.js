@@ -293,8 +293,6 @@ export default function SentryManagement({ service = sentryService }) {
       if (fundedRegistration || rollover) {
         changes.collateralAddress = (managementFields.collateralAddress || '').trim();
         if (!changes.collateralAddress) throw new Error('Enter the new collateral P2MR address.');
-      }
-      if (rollover || selectedFunding) {
         changes.collateralKeyCommitment = (managementFields.collateralKeyCommitment || '').trim().toLowerCase();
         if (!/^(?!0+$)[0-9a-f]{64}$/.test(changes.collateralKeyCommitment)) throw new Error('Enter the 32-byte public collateral key commitment.');
       }
@@ -365,8 +363,9 @@ export default function SentryManagement({ service = sentryService }) {
   const needsOwnerEnrollment = !!context?.node && (pq || context.chain?.era === 'pq-v4') && !context.node.pqOwnerRecord;
   const firstOwnerEnrollment = needsOwnerEnrollment && managementOperation === 'updateRegistrar';
   const canFundCollateral = managementOperation === 'register' && pq && capabilities?.fundedRegistration === true;
+  const canRegisterBound = managementOperation === 'register' && pq && capabilities?.boundCollateralRegistration === true;
   const selectedFunding = canFundCollateral && capabilities.selectedFundingRegistration === true && managementFields.collateralMode === 'selected';
-  const boundRegistration = canFundCollateral && capabilities.boundCollateralRegistration === true && managementFields.collateralMode === 'bound';
+  const boundRegistration = canRegisterBound && managementFields.collateralMode === 'bound';
   const fundedRegistration = canFundCollateral && (managementFields.collateralMode === 'funded' || selectedFunding);
   const canRollCollateral = managementOperation === 'updateRegistrar' && capabilities?.collateralRollover === true &&
     context?.node?.rolloverCollateralInputScript === 'p2wpkh';
@@ -405,18 +404,18 @@ export default function SentryManagement({ service = sentryService }) {
           </select></label>
           {managementOperation !== 'register' && <p>{selected ? `Selected node: ${selected.label || selected.proTxHash}` : 'Select a node from your watch list first.'}</p>}
           {managementOperation === 'register' && <>
-            {canFundCollateral && <label>Collateral source<select value={managementFields.collateralMode || 'existing'} onChange={event => managementChange('collateralMode', event.target.value)} disabled={!!busy}>
+            {(canFundCollateral || canRegisterBound) && <label>Collateral source<select value={managementFields.collateralMode || 'existing'} onChange={event => managementChange('collateralMode', event.target.value)} disabled={!!busy}>
               <option value="existing">Existing ECDSA collateral output</option>
-              <option value="funded">Fund a new P2MR collateral output</option>
-              {capabilities.boundCollateralRegistration && <option value="bound">Register pre-funded owner-bound P2MR collateral</option>}
-              {capabilities.selectedFundingRegistration && <option value="selected">Spend a selected P2MR payment into new collateral</option>}
+              {canFundCollateral && <option value="funded">Fund a new P2MR collateral output</option>}
+              {canRegisterBound && <option value="bound">Register pre-funded owner-bound P2MR collateral</option>}
+              {canFundCollateral && capabilities.selectedFundingRegistration && <option value="selected">Spend a selected P2MR payment into new collateral</option>}
             </select></label>}
             {fundedRegistration && managementField('collateralAddress', 'New collateral P2MR address', {required:true})}
             {(!fundedRegistration || selectedFunding) && <>
               {managementField('collateralTxid', 'Collateral transaction ID', { required: true, maxLength: 64 })}
               {managementField('collateralVout', 'Collateral output index', { required: true, type: 'number', min: 0, max: 4294967295, step: 1 })}
             </>}
-            {(selectedFunding || boundRegistration) && managementField('collateralKeyCommitment', 'Public cold key commitment', { required:true, maxLength:64 })}
+            {(fundedRegistration || boundRegistration) && managementField('collateralKeyCommitment', 'Public cold key commitment', { required:true, maxLength:64 })}
             {boundRegistration && <>
               {managementField('bootstrapOwnerRoot', 'Bootstrap owner root from the collateral descriptor', { required:true, maxLength:64 })}
               <p>The collateral keeps its outpoint and age. Pali uses the bootstrap owner to register a fresh live owner.</p>

@@ -502,10 +502,12 @@ test('funded PQ registration uses the supplied collateral address and rechecks w
   fireEvent.click(screen.getByText('Registration and authority management'));
   fireEvent.change(await screen.findByLabelText('Collateral source'),{target:{value:'funded'}});
   expect(screen.queryByLabelText('Collateral transaction ID')).not.toBeInTheDocument();
-  for (const [label,value] of [['New collateral P2MR address','new-collateral'],['Public service IP and port','1.2.3.4:18369'],['Owner P2MR address','owner'],['Voting P2MR address','voter'],['Payout address','payee']]) fireEvent.change(screen.getByLabelText(label),{target:{value}});
+  for (const [label,value] of [['New collateral P2MR address','new-collateral'],['Public cold key commitment','A3'.repeat(32)],['Public service IP and port','1.2.3.4:18369'],['Owner P2MR address','owner'],['Voting P2MR address','voter'],['Payout address','payee']]) fireEvent.change(screen.getByLabelText(label),{target:{value}});
   fireEvent.click(screen.getByRole('button',{name:'Prepare operation'}));
   const sign=await screen.findByRole('button',{name:'Review and sign in Pali'});
   expect(service.prepare.mock.calls[0][0].changes.collateralAddress).toBe('new-collateral');
+  expect(service.prepare.mock.calls[0][0].changes.collateralKeyCommitment).toBe('a3'.repeat(32));
+  expect(service.prepare.mock.calls[0][0]).not.toHaveProperty('fundingOutpoint');
   expect(service.prepare.mock.calls[0][0]).not.toHaveProperty('collateralOutpoint');
   service.walletCapabilities.mockResolvedValue({...wallet,fundedRegistration:false});
   fireEvent.click(sign);
@@ -515,7 +517,7 @@ test('funded PQ registration uses the supplied collateral address and rechecks w
 
 test.each(['bound', 'selected'])('PQ registration submits the %s collateral workflow', async (mode) => {
   const service = makeService();
-  const capabilities = { fundedRegistration: true, boundCollateralRegistration: true, selectedFundingRegistration: true };
+  const capabilities = { fundedRegistration: mode === 'selected', boundCollateralRegistration: true, selectedFundingRegistration: mode === 'selected' };
   const chain = { ...current.chain, era: 'pq-v4' };
   service.capabilities.mockResolvedValue({ version: 1, network: 'testnet', chain, operations: ['register'], ...capabilities });
   service.walletCapabilities.mockResolvedValue({ operations: ['register'], feeSigning: FEE_SIGNING, ...capabilities });
