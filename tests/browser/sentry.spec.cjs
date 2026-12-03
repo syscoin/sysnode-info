@@ -257,7 +257,7 @@ test('partial loading and retry retain usable resources without exposing a guess
   await page.getByRole('button', { name: 'Retry loading' }).evaluate((element) => element.scrollIntoView({ block: 'center', behavior: 'instant' }));
   await page.screenshot({ path: testInfo.outputPath('partial-loading-error-viewport-320.png') });
   resolveCapabilities();
-  await expect(page.getByLabel('Owner PQ public key')).toBeVisible();
+  await expect(page.getByLabel('Owner P2MR address')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Import nodes' })).toBeEnabled();
   historyFailed = false;
   await page.getByRole('button', { name: 'Retry loading' }).click();
