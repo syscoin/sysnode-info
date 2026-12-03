@@ -513,6 +513,42 @@ test('funded PQ registration uses the supplied collateral address and rechecks w
   expect(service.signOperation).not.toHaveBeenCalled();
 });
 
+test.each(['bound', 'selected'])('PQ registration submits the %s collateral workflow', async (mode) => {
+  const service = makeService();
+  const capabilities = { fundedRegistration: true, boundCollateralRegistration: true, selectedFundingRegistration: true };
+  const chain = { ...current.chain, era: 'pq-v4' };
+  service.capabilities.mockResolvedValue({ version: 1, network: 'testnet', chain, operations: ['register'], ...capabilities });
+  service.walletCapabilities.mockResolvedValue({ operations: ['register'], feeSigning: FEE_SIGNING, ...capabilities });
+  render(<MemoryRouter><SentryManagement service={service}/></MemoryRouter>);
+  fireEvent.click(screen.getByText('Registration and authority management'));
+  fireEvent.change(await screen.findByLabelText('Collateral source'), { target: { value: mode } });
+  const txid = '12'.repeat(32), cold = '34'.repeat(32), owner = '56'.repeat(32);
+  const fields = [
+    ['Collateral transaction ID', txid], ['Collateral output index', '1'], ['Public cold key commitment', cold],
+    ['Public service IP and port', '1.2.3.4:18369'], ['Voting P2MR address', 'voter'], ['Payout address', 'payee'],
+  ];
+  if (mode === 'bound') {
+    expect(screen.queryByLabelText('Owner P2MR address')).not.toBeInTheDocument();
+    fields.push(['Bootstrap owner root from the collateral descriptor', owner]);
+  } else {
+    fields.push(['New collateral P2MR address', 'cold'], ['Owner P2MR address', 'owner']);
+  }
+  for (const [name, value] of fields) fireEvent.change(screen.getByLabelText(name), { target: { value } });
+  fireEvent.click(screen.getByRole('button', {name: 'Prepare operation'}));
+  await waitFor(() => expect(service.prepare).toHaveBeenCalledTimes(1));
+  const request = service.prepare.mock.calls[0][0];
+  if (mode === 'bound') {
+    expect(request.collateralOutpoint).toEqual({txid, vout: 1});
+    expect(request.changes.boundCollateral).toEqual({coldKeyCommitment: cold, bootstrapOwnerRoot: owner});
+    expect(request.changes).not.toHaveProperty('ownerAddress');
+    expect(request).not.toHaveProperty('fundingOutpoint');
+  } else {
+    expect(request.fundingOutpoint).toEqual({txid, vout: 1});
+    expect(request.changes.collateralKeyCommitment).toBe(cold);
+    expect(request).not.toHaveProperty('collateralOutpoint');
+  }
+});
+
 test('P2WPKH collateral rollover preserves the selected node and sends the replacement address and commitment', async () => {
   const service = makeService();
   service.capabilities.mockResolvedValue({version:1,network:'testnet',chain:current.chain,operations:['updateRegistrar'],preparationActive:true,collateralRollover:true});

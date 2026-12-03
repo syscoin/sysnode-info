@@ -205,6 +205,10 @@ export default function SentryManagement({ service = sentryService }) {
     if (operation && !walletCaps.operations?.includes(operation)) throw new Error('method_not_supported');
     if (collateralMode === 'funded' && walletCaps.fundedRegistration !== true)
       throw new Error('This Pali version cannot fund a P2MR collateral registration.');
+    if (collateralMode === 'selected' && walletCaps.selectedFundingRegistration !== true)
+      throw new Error('Update Pali to register using a selected P2MR payment output.');
+    if (collateralMode === 'bound' && walletCaps.boundCollateralRegistration !== true)
+      throw new Error('Update Pali to register collateral bound to a bootstrap owner.');
     if (collateralMode === 'rollover' && (walletCaps.collateralRollover !== true || !walletCaps.rolloverCollateralInputScripts?.includes('p2wpkh')))
       throw new Error('This Pali version cannot migrate the registered collateral.');
     return walletCaps;
@@ -229,7 +233,8 @@ export default function SentryManagement({ service = sentryService }) {
       if (!capabilities?.operations.includes(prepared?.prepared.request.operation)) throw new Error('invalid_capabilities');
       let request = prepared.prepared.request;
       const review = prepared.prepared.review;
-      const collateralMode = request.operation === 'register' && review.authorizations?.length === 0 ? 'funded'
+      const collateralMode = request.bootstrapOwnerRoot ? 'bound' : request.fundingOutpoint ? 'selected'
+        : request.operation === 'register' && review.authorizations?.length === 0 ? 'funded'
         : request.operation === 'updateRegistrar' && review.fields?.collateralAddress ? 'rollover' : undefined;
       let authorization;
       for (let slot = 0; slot < 3; slot += 1) {
@@ -270,12 +275,15 @@ export default function SentryManagement({ service = sentryService }) {
       if (needsOwnerEnrollment && managementOperation !== 'register' &&
           (!firstOwnerEnrollment || !managementFields.ownerAddress?.trim())) throw new Error('owner_enrollment_required');
       await connectForReview(assertCurrent);
-      if ((managementFields.collateralMode === 'funded' && !canFundCollateral) || (managementFields.rollover === true && !canRollCollateral))
+      if ((managementFields.collateralMode === 'funded' && !canFundCollateral) ||
+          (managementFields.collateralMode === 'selected' && !selectedFunding) ||
+          (managementFields.collateralMode === 'bound' && !boundRegistration) || (managementFields.rollover === true && !canRollCollateral))
         throw new Error('The verified network or collateral no longer supports this operation.');
-      await requireWalletFeeSupport(assertCurrent, managementOperation, fundedRegistration ? 'funded' : rollover ? 'rollover' : undefined);
+      await requireWalletFeeSupport(assertCurrent, managementOperation, rollover ? 'rollover' : managementFields.collateralMode);
       const funding = await service.fundingIdentity(); assertCurrent();
       const changes = {};
       for (const key of ['service', 'ownerAddress', 'votingAddress', 'operatorPublicKey', 'payoutAddress']) {
+        if (boundRegistration && key === 'ownerAddress') continue;
         if (managementFields[key]?.trim()) changes[key] = managementFields[key].trim();
       }
       if (changes.operatorPublicKey) {
@@ -286,9 +294,16 @@ export default function SentryManagement({ service = sentryService }) {
         changes.collateralAddress = (managementFields.collateralAddress || '').trim();
         if (!changes.collateralAddress) throw new Error('Enter the new collateral P2MR address.');
       }
-      if (rollover) {
+      if (rollover || selectedFunding) {
         changes.collateralKeyCommitment = (managementFields.collateralKeyCommitment || '').trim().toLowerCase();
         if (!/^(?!0+$)[0-9a-f]{64}$/.test(changes.collateralKeyCommitment)) throw new Error('Enter the 32-byte public collateral key commitment.');
+      }
+      if (boundRegistration) {
+        const coldKeyCommitment = (managementFields.collateralKeyCommitment || '').trim().toLowerCase();
+        const bootstrapOwnerRoot = (managementFields.bootstrapOwnerRoot || '').trim().toLowerCase();
+        if (![coldKeyCommitment, bootstrapOwnerRoot].every(value => /^(?!0+$)[0-9a-f]{64}$/.test(value)))
+          throw new Error('Enter both 32-byte commitments from the funded collateral descriptor.');
+        changes.boundCollateral = {coldKeyCommitment, bootstrapOwnerRoot};
       }
       if (managementOperation === 'register') changes.operatorRewardBasisPoints = Number(managementFields.operatorRewardBasisPoints || 0);
       if (managementOperation === 'revoke') changes.reason = Number(managementFields.reason || 0);
@@ -302,6 +317,7 @@ export default function SentryManagement({ service = sentryService }) {
       if (!Number.isInteger(rate) || rate < 1 || rate > 1000) throw new Error('Fee rate must be 1 to 1000 satoshis per vbyte.');
       const result = await service.prepare({ operation: managementOperation, network: managementOperation === 'register' ? capabilities.network : selected.network, feeRate: rate,
         ...(managementOperation !== 'register' ? { proTxHash: selected.proTxHash } : fundedRegistration ? {} : { collateralOutpoint: { txid: normalizeProTxHash(managementFields.collateralTxid), vout: Number(managementFields.collateralVout) } }),
+        ...(selectedFunding ? { fundingOutpoint: { txid: normalizeProTxHash(managementFields.collateralTxid), vout: Number(managementFields.collateralVout) } } : {}),
         changes, ...funding }); assertCurrent();
       setPrepared(result);
     });
@@ -349,7 +365,9 @@ export default function SentryManagement({ service = sentryService }) {
   const needsOwnerEnrollment = !!context?.node && (pq || context.chain?.era === 'pq-v4') && !context.node.pqOwnerRecord;
   const firstOwnerEnrollment = needsOwnerEnrollment && managementOperation === 'updateRegistrar';
   const canFundCollateral = managementOperation === 'register' && pq && capabilities?.fundedRegistration === true;
-  const fundedRegistration = canFundCollateral && managementFields.collateralMode === 'funded';
+  const selectedFunding = canFundCollateral && capabilities.selectedFundingRegistration === true && managementFields.collateralMode === 'selected';
+  const boundRegistration = canFundCollateral && capabilities.boundCollateralRegistration === true && managementFields.collateralMode === 'bound';
+  const fundedRegistration = canFundCollateral && (managementFields.collateralMode === 'funded' || selectedFunding);
   const canRollCollateral = managementOperation === 'updateRegistrar' && capabilities?.collateralRollover === true &&
     context?.node?.rolloverCollateralInputScript === 'p2wpkh';
   const rollover = canRollCollateral && managementFields.rollover === true;
@@ -390,13 +408,22 @@ export default function SentryManagement({ service = sentryService }) {
             {canFundCollateral && <label>Collateral source<select value={managementFields.collateralMode || 'existing'} onChange={event => managementChange('collateralMode', event.target.value)} disabled={!!busy}>
               <option value="existing">Existing ECDSA collateral output</option>
               <option value="funded">Fund a new P2MR collateral output</option>
+              {capabilities.boundCollateralRegistration && <option value="bound">Register pre-funded owner-bound P2MR collateral</option>}
+              {capabilities.selectedFundingRegistration && <option value="selected">Spend a selected P2MR payment into new collateral</option>}
             </select></label>}
-            {fundedRegistration ? managementField('collateralAddress', 'New collateral P2MR address', {required:true}) : <>
+            {fundedRegistration && managementField('collateralAddress', 'New collateral P2MR address', {required:true})}
+            {(!fundedRegistration || selectedFunding) && <>
               {managementField('collateralTxid', 'Collateral transaction ID', { required: true, maxLength: 64 })}
               {managementField('collateralVout', 'Collateral output index', { required: true, type: 'number', min: 0, max: 4294967295, step: 1 })}
             </>}
+            {(selectedFunding || boundRegistration) && managementField('collateralKeyCommitment', 'Public cold key commitment', { required:true, maxLength:64 })}
+            {boundRegistration && <>
+              {managementField('bootstrapOwnerRoot', 'Bootstrap owner root from the collateral descriptor', { required:true, maxLength:64 })}
+              <p>The collateral keeps its outpoint and age. Pali uses the bootstrap owner to register a fresh live owner.</p>
+            </>}
+            {selectedFunding && <p>Select the P2MR payment account in Pali. Registration spends this output into new collateral. Collateral age starts at registration.</p>}
             {managementField('service', 'Public service IP and port', { required: true })}
-            {managementField('ownerAddress', pq ? 'Owner P2MR address' : 'Owner address (separate from collateral)', { required: true })}
+            {!boundRegistration && managementField('ownerAddress', pq ? 'Owner P2MR address' : 'Owner address (separate from collateral)', { required: true })}
             {managementField('votingAddress', pq ? 'Voting P2MR address' : 'Voting address (separate from collateral)', { required: true })}
             {managementField('operatorRewardBasisPoints', 'Operator reward (basis points, 100 = 1%)', { type: 'number', min: 0, max: 10000, step: 1 })}
           </>}
