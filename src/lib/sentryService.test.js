@@ -1,4 +1,5 @@
-import { createSentryService, serviceChanges, normalizeProTxHash } from './sentryService';
+import { sentryP2MRAddress } from '@sidhujag/sysweb3-sentry';
+import { createSentryService, ownerSuiteChanges, serviceChanges, normalizeProTxHash } from './sentryService';
 test('NEVM omission preserves registration, blank set is not implicit removal', () => {
   expect(serviceChanges({ nevmMode: 'keep', serviceMode: 'set', service: '1.2.3.4:8369' })).toEqual({ service: '1.2.3.4:8369' });
   expect(serviceChanges({ nevmMode: 'remove' })).toEqual({ nevmAddress: '' });
@@ -40,4 +41,56 @@ test('typed voting uses the fixed context endpoint and only explicit wallet meth
   await service.connectWallet(); await service.signVote(request);
   expect(client.get).toHaveBeenCalledWith('/api/sentry/v1/voting-context', { params: { network: 'testnet', proposalHash: request.proposalHash, proTxHashes: 'bb'.repeat(32) } });
   expect(wallet.mock.calls).toEqual([['sys_requestAccounts'], ['sys_signSentryVote', [request]]]);
+});
+
+const genesis = '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194';
+const capabilities = { network: 'regtest', chain: { genesisHash: genesis }, shrincsPaymentActive: true, allowShrincsOwner: true, schemes: ['shrincs-sha256'] };
+const walletCaps = { schemes: ['shrincs-sha256'] };
+const address = sentryP2MRAddress('12'.repeat(32), 'bcrt');
+test.each([null, 'p2mrw1:unsupported'])('HD fee identity fails before change reservation', async key => {
+  const wallet = jest.fn().mockResolvedValueOnce([address]).mockResolvedValueOnce(key);
+  await expect(createSentryService({}, wallet).fundingIdentity()).rejects.toThrow(/Choose a supported fee account/);
+  expect(wallet.mock.calls).toEqual([['sys_requestAccounts'], ['sys_getPublicKey']]);
+});
+test.each([false, true])('a single receive address requires an explicitly imported account: %s', async imported => {
+  const wallet = jest.fn().mockResolvedValueOnce([address]).mockResolvedValueOnce(address)
+    .mockResolvedValueOnce({ address, xpub: address, isImported: imported }).mockResolvedValueOnce(address);
+  const identity = createSentryService({}, wallet).fundingIdentity();
+  if (imported) await expect(identity).resolves.toEqual({ xpub: address, changeAddress: address });
+  else {
+    await expect(identity).rejects.toThrow(/Choose a supported fee account/);
+    expect(wallet).not.toHaveBeenCalledWith('sys_getChangeAddress');
+  }
+});
+const nativeOptions = { capabilities, walletCaps: { ...walletCaps, nativeFunding: 'p2mr-address-v1' }, fundingOutpoint: { txid: '34'.repeat(32), vout: 1 } };
+test('address-only native funding uses the selected receive child and distinct reserved change', async () => {
+  const changeAddress = sentryP2MRAddress('34'.repeat(32), 'bcrt');
+  const wallet = jest.fn().mockResolvedValueOnce([address]).mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({ address }).mockResolvedValueOnce(changeAddress);
+  await expect(createSentryService({}, wallet).fundingIdentity(nativeOptions)).resolves.toEqual({
+    fundingProfile: 'p2mr-hd-v1', xpub: address, changeAddress,
+  });
+  expect(wallet.mock.calls).toEqual([['sys_requestAccounts'], ['sys_getPublicKey'], ['sys_getAccount'], ['sys_getChangeAddress']]);
+});
+test.each([{ fundingOutpoint: undefined }, { capabilities: { ...capabilities, network: 'mainnet' } }, { walletCaps }])(
+  'native funding rejects missing selection, activation or wallet support', async override => {
+    const wallet = jest.fn().mockResolvedValueOnce([address]).mockResolvedValueOnce(null);
+    await expect(createSentryService({}, wallet).fundingIdentity({ ...nativeOptions, ...override })).rejects.toThrow();
+    expect(wallet).not.toHaveBeenCalledWith('sys_getChangeAddress');
+});
+test('native funding rejects a reused receive child for change', async () => {
+  const wallet = jest.fn().mockResolvedValueOnce([address]).mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({ address }).mockResolvedValueOnce(address);
+  await expect(createSentryService({}, wallet).fundingIdentity(nativeOptions)).rejects.toThrow(/distinct/);
+});
+test('owner suite fields use the typed registration and successor selectors', () => {
+  const opts = { selection: 'shrincs-sha256', address: 'sys1z...', capabilities, walletCaps };
+  expect(ownerSuiteChanges({ ...opts, operation: 'register', allowRegistration: true })).toEqual({ ownerLeafVersion: 198 });
+  expect(ownerSuiteChanges({ ...opts, operation: 'updateRegistrar' })).toEqual({ nextOwnerLeafVersion: 198 });
+  expect(ownerSuiteChanges({ ...opts, operation: 'rotateOperator', selection: 'slh-shake-128s', incumbent: 198 })).toEqual({ nextOwnerLeafVersion: 194 });
+  expect(ownerSuiteChanges({ operation: 'updateRegistrar', incumbent: 198, capabilities, walletCaps })).toEqual({});
+  expect(() => ownerSuiteChanges({ ...opts, operation: 'register', allowRegistration: false })).toThrow(/mode/);
+  expect(() => ownerSuiteChanges({ ...opts, operation: 'registerOperator', capabilities: {} })).toThrow(/unavailable/);
+  expect(() => ownerSuiteChanges({ ...opts, operation: 'registerOperator', walletCaps: {} })).toThrow(/Update Pali/);
+  expect(() => ownerSuiteChanges({ ...opts, operation: 'updateRegistrar', address: undefined })).toThrow(/successor owner address/);
 });

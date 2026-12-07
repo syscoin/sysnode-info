@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import PageMeta from '../components/PageMeta';
 import NodeImport from '../components/NodeImport';
 import { getPali } from '../lib/paliProvider';
-import { assertSentryFeeSigning, normalizeProTxHash, serviceChanges, sentryService, SENTRY_FEE_SIGNING_UPDATE, SENTRY_OPERATIONS } from '../lib/sentryService';
+import { assertSentryFeeSigning, SHRINCS_OWNER_SCHEME, normalizeProTxHash, ownerSuiteChanges, supportsShrincsOwner, serviceChanges, sentryService, SENTRY_FEE_SIGNING_UPDATE, SENTRY_OPERATIONS } from '../lib/sentryService';
 import './SentryManagement.css';
 
 const ERROR_COPY = {
@@ -23,6 +23,7 @@ const ERROR_COPY = {
   operator_enrollment_required: 'Enroll the node’s PQ operator key before service updates or revocation.',
   too_many_sentry_requests: 'Too many requests. Please wait before trying again.',
   email_not_verified: 'Verify your Sysnode account email before managing nodes.',
+  collateral_not_in_selected_wallet: 'The selected collateral or funding output could not be verified in this connected wallet.',
   no_unreserved_fee_funds: 'No confirmed fee funds are available outside protected node collateral. Fund the connected fee account first.',
   collateral_already_registered: 'This collateral already belongs to a registered node. Manage that node instead.',
   collateral_not_confirmed_or_spent: 'Collateral must be confirmed and unspent before registration.',
@@ -63,7 +64,7 @@ function validateCapabilities(value) {
   }
   return value;
 }
-const REVIEW_LABELS = { nevmAddress: 'NEVM address', service: 'Service endpoint', operatorPayoutScript: 'Operator payout script', collateral: 'Collateral output', collateralSatoshis: 'Collateral amount (satoshis)', ownerKeyId: 'Owner key identity', votingKeyId: 'Voting key identity', payoutAddress: 'Payout address', operatorRewardBasisPoints: 'Operator reward (basis points)', operatorPublicKey: 'Operator public key', pqVotingCommitment: 'Voting P2MR root', pqOwnerCommitment: 'Owner P2MR root', ownerAddress: 'Successor owner address', votingAddress: 'Voting address', ownerSuccessorMode: 'Owner key update', pqOwnerDerivationNonce: 'Owner derivation nonce', collateralAddress: 'Collateral address', collateralSigningMessage: 'Collateral authorization message', previousPayoutAddress: 'Current payout address', previousVotingKeyId: 'Current voting key identity', previousOperatorPublicKey: 'Current operator public key', previousPQVotingCommitment: 'Current voting P2MR root', previousPQOwnerCommitment: 'Current owner P2MR root', reason: 'Revocation reason' };
+const REVIEW_LABELS = { ownerLeafVersion: 'Owner signature suite', nextOwnerLeafVersion: 'Successor signature suite', nevmAddress: 'NEVM address', service: 'Service endpoint', operatorPayoutScript: 'Operator payout script', collateral: 'Collateral output', collateralSatoshis: 'Collateral amount (satoshis)', ownerKeyId: 'Owner key identity', votingKeyId: 'Voting key identity', payoutAddress: 'Payout address', operatorRewardBasisPoints: 'Operator reward (basis points)', operatorPublicKey: 'Operator public key', pqVotingCommitment: 'Voting P2MR root', pqOwnerCommitment: 'Owner P2MR root', ownerAddress: 'Successor owner address', votingAddress: 'Voting address', ownerSuccessorMode: 'Owner key update', pqOwnerDerivationNonce: 'Owner derivation nonce', collateralAddress: 'Collateral address', collateralSigningMessage: 'Collateral authorization message', previousPayoutAddress: 'Current payout address', previousVotingKeyId: 'Current voting key identity', previousOperatorPublicKey: 'Current operator public key', previousPQVotingCommitment: 'Current voting P2MR root', previousPQOwnerCommitment: 'Current owner P2MR root', reason: 'Revocation reason' };
 
 export default function SentryManagement({ service = sentryService }) {
   const [capabilities, setCapabilities] = useState(null);
@@ -91,7 +92,10 @@ export default function SentryManagement({ service = sentryService }) {
   const providerCleanup = useRef(() => {});
   const invalidateIntent = useCallback((reason = 'intent_changed') => { invalidationReason.current = reason; generation.current += 1; setPrepared(null); }, []);
   const field = (key) => (event) => { invalidateIntent(); setDraft((value) => ({ ...value, [key]: event.target.value })); };
-  const managementChange = (name, value) => { invalidateIntent(); setManagementFields((old) => ({ ...old, [name]: value })); };
+  const managementChange = (name, value) => {
+    invalidateIntent();
+    setManagementFields(old => ({ ...old, ...(name === 'collateralMode' ? { ownerScheme: '' } : {}), [name]: value }));
+  };
   const updateOperations = (value) => { historyRevision.current += 1; setOperations(value); };
   const updateNodes = (value) => { watchesRevision.current += 1; setNodes(value); };
   const importBusy = useCallback((value) => { locked.current = value; setBusy(value ? 'Importing nodes' : ''); }, []);
@@ -220,10 +224,10 @@ export default function SentryManagement({ service = sentryService }) {
       if (needsOwnerEnrollment) throw new Error('owner_enrollment_required');
       const changes = serviceChanges(draft);
       await connectForReview(assertCurrent);
-      await requireWalletFeeSupport(assertCurrent, 'updateService');
-      const funding = await service.fundingIdentity(); assertCurrent();
+      const walletCaps = await requireWalletFeeSupport(assertCurrent, 'updateService');
       const rate = Number(feeRate);
       if (!Number.isInteger(rate) || rate < 1 || rate > 1000) throw new Error('Fee rate must be 1 to 1000 satoshis per vbyte.');
+      const funding = await service.fundingIdentity({ capabilities: selectedCaps, walletCaps }); assertCurrent();
       const result = await service.prepare({ network: selected.network, proTxHash: selected.proTxHash, changes, feeRate: rate, ...funding }); assertCurrent();
       setPrepared(result);
     });
@@ -238,7 +242,12 @@ export default function SentryManagement({ service = sentryService }) {
         : request.operation === 'updateRegistrar' && review.fields?.collateralAddress ? 'rollover' : undefined;
       let authorization;
       for (let slot = 0; slot < 3; slot += 1) {
-        await requireWalletFeeSupport(assertCurrent, request.operation, collateralMode);
+        const walletCaps = await requireWalletFeeSupport(assertCurrent, request.operation, collateralMode);
+        if (review.authorizations?.some(item => item.scheme === SHRINCS_OWNER_SCHEME) ||
+            [review.fields?.ownerLeafVersion, review.fields?.nextOwnerLeafVersion].some(value => Number(value) === 0xc6)) {
+          if (!supportsShrincsOwner(request.operation === 'register' ? capabilities : selectedCaps) || !walletCaps.schemes?.includes(SHRINCS_OWNER_SCHEME))
+            throw new Error('This network and Pali must both support SHRINCS owners before signing.');
+        }
         authorization = await service.signOperation(request); assertCurrent();
         if (authorization.complete !== false) break;
         request = { ...request, transactionHex: authorization.transactionHex };
@@ -279,13 +288,17 @@ export default function SentryManagement({ service = sentryService }) {
           (managementFields.collateralMode === 'selected' && !selectedFunding) ||
           (managementFields.collateralMode === 'bound' && !boundRegistration) || (managementFields.rollover === true && !canRollCollateral))
         throw new Error('The verified network or collateral no longer supports this operation.');
-      await requireWalletFeeSupport(assertCurrent, managementOperation, rollover ? 'rollover' : managementFields.collateralMode);
-      const funding = await service.fundingIdentity(); assertCurrent();
+      const walletCaps = await requireWalletFeeSupport(assertCurrent, managementOperation, rollover ? 'rollover' : managementFields.collateralMode);
       const changes = {};
       for (const key of ['service', 'ownerAddress', 'votingAddress', 'operatorPublicKey', 'payoutAddress']) {
         if (boundRegistration && key === 'ownerAddress') continue;
         if (managementFields[key]?.trim()) changes[key] = managementFields[key].trim();
       }
+      const suiteFields = ownerSuiteChanges({ operation: managementOperation, selection: managementFields.ownerScheme,
+        incumbent: context?.node?.pqOwnerRecord ? (context.node.pqOwnerRecord.leafVersion ?? 0xc2) : undefined, address: changes.ownerAddress,
+        allowRegistration: fundedRegistration || boundRegistration, capabilities: managementCaps, walletCaps });
+      Object.assign(changes, suiteFields);
+      if (changes.ownerAddress?.startsWith('shrincs-sha256:')) changes.ownerAddress = changes.ownerAddress.slice('shrincs-sha256:'.length);
       if (changes.operatorPublicKey) {
         const bytes = ['registerOperator', 'rotateOperator'].includes(managementOperation) ? 32 : 48;
         if (!new RegExp(`^[0-9a-fA-F]{${bytes * 2}}$`).test(changes.operatorPublicKey)) throw new Error(`Enter the ${bytes}-byte operator public key.`);
@@ -313,9 +326,13 @@ export default function SentryManagement({ service = sentryService }) {
       }
       const rate = Number(feeRate);
       if (!Number.isInteger(rate) || rate < 1 || rate > 1000) throw new Error('Fee rate must be 1 to 1000 satoshis per vbyte.');
+      const fundingOutpoint = selectedFunding ? { txid: normalizeProTxHash(managementFields.collateralTxid), vout: Number(managementFields.collateralVout) } : undefined;
+      if (fundingOutpoint && (!Number.isSafeInteger(fundingOutpoint.vout) || fundingOutpoint.vout < 0 || fundingOutpoint.vout > 0xffffffff))
+        throw new Error('Enter a valid funding output index.');
+      const funding = await service.fundingIdentity({ capabilities: managementCaps, walletCaps, fundingOutpoint }); assertCurrent();
       const result = await service.prepare({ operation: managementOperation, network: managementOperation === 'register' ? capabilities.network : selected.network, feeRate: rate,
         ...(managementOperation !== 'register' ? { proTxHash: selected.proTxHash } : fundedRegistration ? {} : { collateralOutpoint: { txid: normalizeProTxHash(managementFields.collateralTxid), vout: Number(managementFields.collateralVout) } }),
-        ...(selectedFunding ? { fundingOutpoint: { txid: normalizeProTxHash(managementFields.collateralTxid), vout: Number(managementFields.collateralVout) } } : {}),
+        ...(fundingOutpoint ? { fundingOutpoint } : {}),
         changes, ...funding }); assertCurrent();
       setPrepared(result);
     });
@@ -359,6 +376,9 @@ export default function SentryManagement({ service = sentryService }) {
     });
   }
   const request = prepared?.prepared;
+  const selectedCaps = !context || !selected || (capabilities?.network === selected.network && capabilities?.chain?.genesisHash === context.chain?.genesisHash) ? capabilities :
+    { ...capabilities, network: selected.network, chain: context.chain, allowShrincsOwner: context.allowShrincsOwner === true, shrincsPaymentActive: context.shrincsPaymentActive === true };
+  const managementCaps = managementOperation === 'register' ? capabilities : selectedCaps;
   const pq = capabilities?.chain.era === 'pq-v4';
   const needsOwnerEnrollment = !!context?.node && (pq || context.chain?.era === 'pq-v4') && !context.node.pqOwnerRecord;
   const firstOwnerEnrollment = needsOwnerEnrollment && managementOperation === 'updateRegistrar';
@@ -403,6 +423,12 @@ export default function SentryManagement({ service = sentryService }) {
             <option value="register">Register a node</option><option value="updateRegistrar">{needsOwnerEnrollment ? 'Enroll the first P2MR owner' : 'Update owner-authorized registration'}</option><option value="registerOperator" disabled={needsOwnerEnrollment}>Enroll or recover a PQ operator</option><option value="rotateOperator" disabled={needsOwnerEnrollment}>Rotate an active PQ operator</option><option value="revoke" disabled={needsOwnerEnrollment}>Revoke operator</option>
           </select></label>
           {managementOperation !== 'register' && <p>{selected ? `Selected node: ${selected.label || selected.proTxHash}` : 'Select a node from your watch list first.'}</p>}
+          {supportsShrincsOwner(managementCaps) && ((managementOperation === 'register' && (fundedRegistration || boundRegistration)) ||
+            managementOperation === 'updateRegistrar' || (['registerOperator', 'rotateOperator'].includes(managementOperation) && context?.node?.pqOwnerRecord)) &&
+            <label>Owner signature scheme<select value={managementFields.ownerScheme || ''} onChange={event => managementChange('ownerScheme', event.target.value)} disabled={!!busy}>
+              <option value="">{managementOperation !== 'register' && context?.node?.pqOwnerRecord ? 'Keep the current scheme' : 'Default (SLH-DSA)'}</option>
+              <option value="shrincs-sha256">SHRINCS SHA-256</option><option value="slh-shake-128s">SLH-DSA SHAKE-128s</option>
+            </select></label>}
           {managementOperation === 'register' && <>
             {(canFundCollateral || canRegisterBound) && <label>Collateral source<select value={managementFields.collateralMode || 'existing'} onChange={event => managementChange('collateralMode', event.target.value)} disabled={!!busy}>
               <option value="existing">Existing ECDSA collateral output</option>
@@ -456,7 +482,7 @@ export default function SentryManagement({ service = sentryService }) {
         <NodeImport capabilities={capabilities} watched={nodes} service={service} onImported={updateNodes} onBusyChange={importBusy} disabled={!!busy} />
         <ul className="sentry-node-list">{nodes.map((node) => <li key={`${node.network}:${node.proTxHash}`}><button className="button button--ghost" disabled={!!busy} onClick={() => select(node)}>{node.label || `${node.proTxHash.slice(0, 12)}…`} <small>{node.network}</small></button><button className="button button--ghost" disabled={!!busy} onClick={() => stopWatching(node)} aria-label="Remove watch record">Stop watching</button></li>)}</ul>
         <p className="auth-card__hint">Stopping a watch only removes the saved shortcut. It does not revoke or delete the on-chain node.</p>
-        <p className="auth-card__hint">Preparing an operation shares the connected fee account’s public XPUB and change address with this service. Private keys stay in Pali.</p>
+        <p className="auth-card__hint">Preparing an operation shares the fee account’s public XPUB or selected receive address, plus the change address, with this service. Private keys stay in Pali.</p>
       </div>
       {context && <div className="auth-card"><h2>{selected.label || 'Node registration'}</h2>
         <dl><dt>ProTx hash</dt><dd>{context.node.proTxHash}</dd><dt>Operator public key</dt><dd>{context.node.operatorPublicKey || 'Not enrolled'}</dd><dt>Current service</dt><dd>{['0.0.0.0:0', '[::]:0'].includes(context.node.service) ? 'Not configured' : context.node.service}</dd><dt>Current NEVM address</dt><dd>{context.node.nevmAddress || 'Not registered'}</dd></dl>
@@ -475,7 +501,8 @@ export default function SentryManagement({ service = sentryService }) {
         </form>}
       </div>}
       {request && <div className="auth-card" aria-label="Review node update"><h2>Review before signing</h2>
-        <dl>{Object.entries(request.review.changes || {}).map(([name, change]) => <React.Fragment key={name}><dt>{REVIEW_LABELS[name] || name}</dt><dd>{change.previous || 'Unregistered'} → {change.next || 'Unregistered'}</dd></React.Fragment>)}{Object.entries(request.review.fields || {}).filter(([, value]) => value !== '').map(([name, value]) => <React.Fragment key={name}><dt>{REVIEW_LABELS[name] || name}</dt><dd>{value}</dd></React.Fragment>)}<dt>Network fee (satoshis)</dt><dd>{request.review.feeSatoshis}</dd></dl>
+        <dl>{Object.entries(request.review.changes || {}).map(([name, change]) => <React.Fragment key={name}><dt>{REVIEW_LABELS[name] || name}</dt><dd>{change.previous || 'Unregistered'} → {change.next || 'Unregistered'}</dd></React.Fragment>)}{Object.entries(request.review.fields || {}).filter(([, value]) => value !== '').map(([name, value]) => <React.Fragment key={name}><dt>{REVIEW_LABELS[name] || name}</dt><dd>{['ownerLeafVersion', 'nextOwnerLeafVersion'].includes(name) && Number(value) === 0xc6 ? 'SHRINCS SHA-256' :
+          ['ownerLeafVersion', 'nextOwnerLeafVersion'].includes(name) && Number(value) === 0xc2 ? 'SLH-DSA SHAKE-128s' : value}</dd></React.Fragment>)}<dt>Network fee (satoshis)</dt><dd>{request.review.feeSatoshis}</dd></dl>
         {!!request.review.authorizations?.length && <><h3>Required approvals</h3><ul>{request.review.authorizations.map((authorization) => <li key={authorization.id}>{authorization.role} · {authorization.scheme}</li>)}</ul></>}
         <p>Pali independently checks the node authorities and transaction. Approve each required authority, then the network fee. No private key is shared with Sysnode.</p>
         <div className="sentry-actions"><button className="button button--primary" onClick={signAndSubmit} disabled={!!busy || !capabilities?.operations.includes(request.request.operation)}>Review and sign in Pali</button><button className="button button--ghost" onClick={() => invalidateIntent()} disabled={!!busy}>Cancel review</button></div>

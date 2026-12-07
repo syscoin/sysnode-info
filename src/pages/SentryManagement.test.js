@@ -515,15 +515,18 @@ test('funded PQ registration uses the supplied collateral address and rechecks w
   expect(service.signOperation).not.toHaveBeenCalled();
 });
 
-test.each(['bound', 'selected'])('PQ registration submits the %s collateral workflow', async (mode) => {
+test.each([['bound', false], ['selected', false], ['bound', true], ['selected', true]])('PQ registration submits the %s collateral workflow with SHRINCS=%s', async (mode, shrincs) => {
   const service = makeService();
-  const capabilities = { fundedRegistration: mode === 'selected', boundCollateralRegistration: true, selectedFundingRegistration: mode === 'selected' };
-  const chain = { ...current.chain, era: 'pq-v4' };
-  service.capabilities.mockResolvedValue({ version: 1, network: 'testnet', chain, operations: ['register'], ...capabilities });
+  const schemes = shrincs ? ['shrincs-sha256'] : [];
+  const capabilities = { allowShrincsOwner: shrincs, shrincsPaymentActive: shrincs, schemes, fundedRegistration: mode === 'selected', boundCollateralRegistration: true, selectedFundingRegistration: mode === 'selected' };
+  const chain = { ...current.chain, era: 'pq-v4', ...(shrincs && {genesisHash:'28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194'}) };
+  service.capabilities.mockResolvedValue({ version: 1, network: shrincs ? 'regtest' : 'testnet', chain, operations: ['register'], ...capabilities });
   service.walletCapabilities.mockResolvedValue({ operations: ['register'], feeSigning: FEE_SIGNING, ...capabilities });
   render(<MemoryRouter><SentryManagement service={service}/></MemoryRouter>);
   fireEvent.click(screen.getByText('Registration and authority management'));
   fireEvent.change(await screen.findByLabelText('Collateral source'), { target: { value: mode } });
+  if (shrincs) fireEvent.change(screen.getByLabelText('Owner signature scheme'), { target: { value: 'shrincs-sha256' } });
+  else expect(screen.queryByLabelText('Owner signature scheme')).not.toBeInTheDocument();
   const txid = '12'.repeat(32), cold = '34'.repeat(32), owner = '56'.repeat(32);
   const fields = [
     ['Collateral transaction ID', txid], ['Collateral output index', '1'], ['Public cold key commitment', cold],
@@ -539,6 +542,9 @@ test.each(['bound', 'selected'])('PQ registration submits the %s collateral work
   fireEvent.click(screen.getByRole('button', {name: 'Prepare operation'}));
   await waitFor(() => expect(service.prepare).toHaveBeenCalledTimes(1));
   const request = service.prepare.mock.calls[0][0];
+  expect(service.fundingIdentity).toHaveBeenCalledWith(expect.objectContaining({ fundingOutpoint: mode === 'selected' ? {txid, vout: 1} : undefined }));
+  if (shrincs) expect(request.changes.ownerLeafVersion).toBe(198);
+  else expect(request.changes).not.toHaveProperty('ownerLeafVersion');
   if (mode === 'bound') {
     expect(request.collateralOutpoint).toEqual({txid, vout: 1});
     expect(request.changes.boundCollateral).toEqual({coldKeyCommitment: cold, bootstrapOwnerRoot: owner});
