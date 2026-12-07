@@ -246,12 +246,12 @@ test('manual retry uses the original journal without a new wallet signature', as
   expect(service.signOperation).not.toHaveBeenCalled();
   expect(service.signFees).not.toHaveBeenCalled();
 });
-test('registration collects public fields only and completes multiple approvals before fees', async () => {
+test('external collateral registration obtains the collateral approval before fee signing', async () => {
   const service = makeService();
   service.capabilities.mockResolvedValue({ version: 1, network: 'testnet', chain: current.chain, operations: ['register', 'updateService'] });
   service.walletCapabilities.mockResolvedValue({ operations: ['register'], feeSigning: FEE_SIGNING });
-  service.prepare.mockResolvedValue({ id: 'registration', network: 'testnet', prepared: { request: { version: 1, operation: 'register', transactionHex: 'unsigned' }, review: { fields: { service: '1.2.3.4:18369' }, feeSatoshis: '10', authorizations: [{ id: 'collateral', role: 'collateral', scheme: 'secp256k1' }, { id: 'newOwner', role: 'owner', scheme: 'slh-dsa-shake-128s' }] } } });
-  service.signOperation.mockResolvedValueOnce({ complete: false, transactionHex: 'partly-signed' }).mockResolvedValueOnce({ complete: true, transactionHex: 'fully-authorized' });
+  service.prepare.mockResolvedValue({ id: 'registration', network: 'testnet', prepared: { request: { version: 1, operation: 'register', transactionHex: 'unsigned' }, review: { fields: { service: '1.2.3.4:18369' }, feeSatoshis: '10', authorizations: [{ id: 'collateral', role: 'collateral', scheme: 'secp256k1' }] } } });
+  service.signOperation.mockResolvedValueOnce({ complete: true, transactionHex: 'fully-authorized' });
   render(<MemoryRouter><SentryManagement service={service} /></MemoryRouter>);
   await screen.findByRole('button', { name: /My test node/ });
   fireEvent.click(screen.getByText('Registration and authority management'));
@@ -262,8 +262,7 @@ test('registration collects public fields only and completes multiple approvals 
   fireEvent.click(await screen.findByRole('button', { name: 'Review and sign in Pali' }));
   await waitFor(() => expect(service.submit).toHaveBeenCalledTimes(1));
   expect(service.prepare).toHaveBeenCalledWith(expect.objectContaining({ operation: 'register', collateralOutpoint: { txid: HASH, vout: 0 } }));
-  expect(service.signOperation).toHaveBeenCalledTimes(2);
-  expect(service.signOperation.mock.calls[1][0].transactionHex).toBe('partly-signed');
+  expect(service.signOperation).toHaveBeenCalledTimes(1);
   expect(service.signFees).toHaveBeenCalledTimes(1);
 });
 
@@ -354,7 +353,7 @@ test('slow capabilities never expose a legacy form and do not delay other resour
   expect(await screen.findByRole('button', { name: /My test node/ })).toBeEnabled();
   await act(async () => resolveCapabilities({ version: 1, network: 'testnet', chain: { ...current.chain, era: 'pq-v4' }, operations: ['register'] }));
   expect(screen.queryByLabelText('Operator BLS public key')).not.toBeInTheDocument();
-  expect(screen.getByLabelText('Owner PQ public key')).toHaveValue('');
+  expect(screen.getByLabelText('Owner P2MR address')).toHaveValue('');
   expect(screen.getByRole('button', { name: 'Prepare operation' })).toBeEnabled();
   expect(service.fundingIdentity).not.toHaveBeenCalled();
 });
@@ -386,7 +385,7 @@ test('retry clears protocol-specific draft fields and ignores an obsolete capabi
   fireEvent.click(screen.getByText('Registration and authority management'));
   expect(await screen.findByRole('alert')).toHaveTextContent('Retry this history read');
   fireEvent.click(screen.getByRole('button', { name: 'Retry loading' }));
-  expect(await screen.findByLabelText('Owner PQ public key')).toHaveValue('');
+  expect(await screen.findByLabelText('Owner P2MR address')).toHaveValue('');
   await act(async () => resolveOldCapabilities({ version: 1, network: 'testnet', chain: current.chain, operations: ['register'] }));
   expect(screen.queryByLabelText('Operator BLS public key')).not.toBeInTheDocument();
   expect(screen.getByText('testnet · Post-quantum')).toBeVisible();
@@ -402,13 +401,13 @@ test('a capabilities retry never carries a legacy operator field into a PQ regis
   fireEvent.change(await screen.findByLabelText('Operator BLS public key'), { target: { value: 'b'.repeat(96) } });
   service.capabilities.mockResolvedValue({ version: 1, network: 'testnet', chain: { ...current.chain, era: 'pq-v4' }, operations: ['register'] });
   fireEvent.click(await screen.findByRole('button', { name: 'Retry loading' }));
-  expect(await screen.findByLabelText('Owner PQ public key')).toHaveValue('');
-  for (const [labelText, value] of [['Collateral transaction ID', HASH], ['Collateral output index', '0'], ['Public service IP and port', '1.2.3.4:18369'], ['Owner address (separate from collateral)', 'owner-address'], ['Voting address (separate from collateral)', 'voting-address'], ['Payout address', 'payout-address'], ['Owner PQ public key', 'c'.repeat(64)], ['Voting PQ public key', 'd'.repeat(64)]]) {
+  expect(await screen.findByLabelText('Owner P2MR address')).toHaveValue('');
+  for (const [labelText, value] of [['Collateral transaction ID', HASH], ['Collateral output index', '0'], ['Public service IP and port', '1.2.3.4:18369'], ['Owner P2MR address', 'owner-address'], ['Voting P2MR address', 'voting-address'], ['Payout address', 'payout-address']]) {
     fireEvent.change(screen.getByLabelText(labelText), { target: { value } });
   }
   fireEvent.click(screen.getByRole('button', { name: 'Prepare operation' }));
   await screen.findByRole('button', { name: 'Review and sign in Pali' });
-  expect(service.prepare).toHaveBeenCalledWith(expect.objectContaining({ operation: 'register', changes: expect.objectContaining({ pqOwnerPublicKey: 'c'.repeat(64), pqVotingPublicKey: 'd'.repeat(64) }) }));
+  expect(service.prepare).toHaveBeenCalledWith(expect.objectContaining({ operation: 'register', changes: expect.objectContaining({ ownerAddress: 'owner-address', votingAddress: 'voting-address' }) }));
   expect(service.prepare.mock.calls[0][0].changes).not.toHaveProperty('operatorPublicKey');
 });
 
@@ -490,4 +489,130 @@ test.each(['submit', 'history'])('an uncertain %s response directs recovery thro
   expect(service.submit).toHaveBeenCalledTimes(1);
   expect(service.signOperation).toHaveBeenCalledTimes(1);
   expect(service.signFees).toHaveBeenCalledTimes(1);
+});
+
+test('funded PQ registration uses the supplied collateral address and rechecks wallet support before signing', async () => {
+  const service = makeService();
+  const chain = {...current.chain, era:'pq-v4'};
+  service.capabilities.mockResolvedValue({version:1,network:'testnet',chain,operations:['register'],fundedRegistration:true});
+  const wallet = {operations:['register'],feeSigning:FEE_SIGNING,fundedRegistration:true};
+  service.walletCapabilities.mockResolvedValue(wallet);
+  service.prepare.mockResolvedValue({id:'reg',network:'testnet',prepared:{request:{operation:'register',version:1,chain,transactionHex:'tx'},review:{fields:{collateralAddress:'new-collateral'},feeSatoshis:'10',authorizations:[]}}});
+  render(<MemoryRouter><SentryManagement service={service}/></MemoryRouter>);
+  fireEvent.click(screen.getByText('Registration and authority management'));
+  fireEvent.change(await screen.findByLabelText('Collateral source'),{target:{value:'funded'}});
+  expect(screen.queryByLabelText('Collateral transaction ID')).not.toBeInTheDocument();
+  for (const [label,value] of [['New collateral P2MR address','new-collateral'],['Public cold key commitment','A3'.repeat(32)],['Public service IP and port','1.2.3.4:18369'],['Owner P2MR address','owner'],['Voting P2MR address','voter'],['Payout address','payee']]) fireEvent.change(screen.getByLabelText(label),{target:{value}});
+  fireEvent.click(screen.getByRole('button',{name:'Prepare operation'}));
+  const sign=await screen.findByRole('button',{name:'Review and sign in Pali'});
+  expect(service.prepare.mock.calls[0][0].changes.collateralAddress).toBe('new-collateral');
+  expect(service.prepare.mock.calls[0][0].changes.collateralKeyCommitment).toBe('a3'.repeat(32));
+  expect(service.prepare.mock.calls[0][0]).not.toHaveProperty('fundingOutpoint');
+  expect(service.prepare.mock.calls[0][0]).not.toHaveProperty('collateralOutpoint');
+  service.walletCapabilities.mockResolvedValue({...wallet,fundedRegistration:false});
+  fireEvent.click(sign);
+  expect(await screen.findByRole('alert')).toHaveTextContent('cannot fund');
+  expect(service.signOperation).not.toHaveBeenCalled();
+});
+
+test.each([['bound', false], ['selected', false], ['bound', true], ['selected', true]])('PQ registration submits the %s collateral workflow with SHRINCS=%s', async (mode, shrincs) => {
+  const service = makeService();
+  const schemes = shrincs ? ['shrincs-sha256'] : [];
+  const capabilities = { allowShrincsOwner: shrincs, shrincsPaymentActive: shrincs, schemes, fundedRegistration: mode === 'selected', boundCollateralRegistration: true, selectedFundingRegistration: mode === 'selected' };
+  const chain = { ...current.chain, era: 'pq-v4', ...(shrincs && {genesisHash:'28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194'}) };
+  service.capabilities.mockResolvedValue({ version: 1, network: shrincs ? 'regtest' : 'testnet', chain, operations: ['register'], ...capabilities });
+  service.walletCapabilities.mockResolvedValue({ operations: ['register'], feeSigning: FEE_SIGNING, ...capabilities });
+  render(<MemoryRouter><SentryManagement service={service}/></MemoryRouter>);
+  fireEvent.click(screen.getByText('Registration and authority management'));
+  fireEvent.change(await screen.findByLabelText('Collateral source'), { target: { value: mode } });
+  if (shrincs) fireEvent.change(screen.getByLabelText('Owner signature scheme'), { target: { value: 'shrincs-sha256' } });
+  else expect(screen.queryByLabelText('Owner signature scheme')).not.toBeInTheDocument();
+  const txid = '12'.repeat(32), cold = '34'.repeat(32), owner = '56'.repeat(32);
+  const fields = [
+    ['Collateral transaction ID', txid], ['Collateral output index', '1'], ['Public cold key commitment', cold],
+    ['Public service IP and port', '1.2.3.4:18369'], ['Voting P2MR address', 'voter'], ['Payout address', 'payee'],
+  ];
+  if (mode === 'bound') {
+    expect(screen.queryByLabelText('Owner P2MR address')).not.toBeInTheDocument();
+    fields.push(['Bootstrap owner root from the collateral descriptor', owner]);
+  } else {
+    fields.push(['New collateral P2MR address', 'cold'], ['Owner P2MR address', 'owner']);
+  }
+  for (const [name, value] of fields) fireEvent.change(screen.getByLabelText(name), { target: { value } });
+  fireEvent.click(screen.getByRole('button', {name: 'Prepare operation'}));
+  await waitFor(() => expect(service.prepare).toHaveBeenCalledTimes(1));
+  const request = service.prepare.mock.calls[0][0];
+  expect(service.fundingIdentity).toHaveBeenCalledWith(expect.objectContaining({ fundingOutpoint: mode === 'selected' ? {txid, vout: 1} : undefined }));
+  if (shrincs) expect(request.changes.ownerLeafVersion).toBe(198);
+  else expect(request.changes).not.toHaveProperty('ownerLeafVersion');
+  if (mode === 'bound') {
+    expect(request.collateralOutpoint).toEqual({txid, vout: 1});
+    expect(request.changes.boundCollateral).toEqual({coldKeyCommitment: cold, bootstrapOwnerRoot: owner});
+    expect(request.changes).not.toHaveProperty('ownerAddress');
+    expect(request).not.toHaveProperty('fundingOutpoint');
+  } else {
+    expect(request.fundingOutpoint).toEqual({txid, vout: 1});
+    expect(request.changes.collateralKeyCommitment).toBe(cold);
+    expect(request).not.toHaveProperty('collateralOutpoint');
+  }
+});
+
+test('P2WPKH collateral rollover preserves the selected node and sends the replacement address and commitment', async () => {
+  const service = makeService();
+  service.capabilities.mockResolvedValue({version:1,network:'testnet',chain:current.chain,operations:['updateRegistrar'],preparationActive:true,collateralRollover:true});
+  service.context.mockResolvedValue({...current,node:{...current.node,rolloverCollateralInputScript:'p2wpkh'}});
+  service.walletCapabilities.mockResolvedValue({operations:['updateRegistrar'],feeSigning:FEE_SIGNING,collateralRollover:true,rolloverCollateralInputScripts:['p2wpkh']});
+  render(<MemoryRouter><SentryManagement service={service}/></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button',{name:/My test node/}));
+  await screen.findByRole('button',{name:'Link node to Pali'});
+  fireEvent.click(screen.getByText('Registration and authority management'));
+  fireEvent.change(screen.getByLabelText('Operation'),{target:{value:'updateRegistrar'}});
+  fireEvent.click(await screen.findByLabelText(/retain node seniority/));
+  fireEvent.change(screen.getByLabelText('Replacement collateral P2MR address'),{target:{value:'p2mr-collateral'}});
+  fireEvent.change(screen.getByLabelText('Public collateral key commitment'),{target:{value:'12'.repeat(32)}});
+  fireEvent.click(screen.getByRole('button',{name:'Prepare operation'}));
+  await waitFor(()=>expect(service.prepare).toHaveBeenCalledWith(expect.objectContaining({operation:'updateRegistrar',proTxHash:HASH,changes:{collateralAddress:'p2mr-collateral',collateralKeyCommitment:'12'.repeat(32)}})));
+});
+
+test('an unmigrated node can enroll its first P2MR owner while service, operator and payout changes stay unavailable', async () => {
+  const service = makeService();
+  const chain = { ...current.chain, era: 'pq-v4' };
+  service.capabilities.mockResolvedValue({ version: 1, network: 'testnet', chain, operations: ['updateRegistrar', 'updateService', 'registerOperator', 'rotateOperator', 'revoke'] });
+  service.context.mockResolvedValue({ ...current, chain, node: { ...current.node, pqVotingCommitment: '00'.repeat(32) } });
+  service.walletCapabilities.mockResolvedValue({ operations: ['updateRegistrar'], feeSigning: FEE_SIGNING });
+  render(<MemoryRouter><SentryManagement service={service}/></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: /My test node/ }));
+  await screen.findByRole('button', { name: 'Link node to Pali' });
+  expect(screen.queryByRole('button', { name: 'Prepare update' })).toBeNull();
+  fireEvent.click(screen.getByText('Registration and authority management'));
+  expect(screen.getByRole('option', { name: 'Enroll or recover a PQ operator' })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('Operation'), { target: { value: 'updateRegistrar' } });
+  expect(screen.queryByLabelText(/New payout address/)).toBeNull();
+  expect(screen.queryByLabelText(/First voting P2MR address/)).toBeNull();
+  fireEvent.change(screen.getByLabelText('First owner P2MR address'), { target: { value: 'new-owner-p2mr' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Prepare operation' }));
+  await waitFor(() => expect(service.prepare).toHaveBeenCalledWith(expect.objectContaining({ operation: 'updateRegistrar', changes: { ownerAddress: 'new-owner-p2mr' } })));
+});
+
+test('an enrolled owner binds an operator installation before the new operator approves and fees are signed', async () => {
+  const service = makeService();
+  const chain={...current.chain,era:'pq-v4'};
+  service.capabilities.mockResolvedValue({version:1,network:'testnet',chain,operations:['registerOperator']});
+  service.context.mockResolvedValue({...current,chain,node:{...current.node,pqOwnerRecord:{commitment:'ca'.repeat(32),keyVersion:1,activatedHeight:5}}});
+  service.walletCapabilities.mockResolvedValue({operations:['registerOperator'],feeSigning:FEE_SIGNING});
+  service.prepare.mockResolvedValue({id:'op',prepared:{request:{operation:'registerOperator',version:1,chain,transactionHex:'blinded'},review:{fields:{ownerSuccessorMode:'automatic'},feeSatoshis:'10',authorizations:[{role:'owner',id:'owner'},{role:'operator',id:'newOperator'}]}}});
+  service.signOperation.mockResolvedValueOnce({complete:false,transactionHex:'owner-authorized'}).mockResolvedValueOnce({complete:true,transactionHex:'owner-and-operator'});
+  render(<MemoryRouter><SentryManagement service={service}/></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button',{name:/My test node/}));
+  await screen.findByRole('button',{name:'Link node to Pali'});
+  fireEvent.click(screen.getByText('Registration and authority management'));
+  fireEvent.change(screen.getByLabelText('Operation'),{target:{value:'registerOperator'}});
+  fireEvent.change(screen.getByLabelText('New PQ operator public key'),{target:{value:'21'.repeat(32)}});
+  fireEvent.change(screen.getByLabelText('New global key version'),{target:{value:'1'}});
+  fireEvent.change(screen.getByLabelText(/child-key commitment from the node/),{target:{value:'ac'.repeat(80)}});
+  fireEvent.click(screen.getByRole('button',{name:'Prepare operation'}));
+  fireEvent.click(await screen.findByRole('button',{name:'Review and sign in Pali'}));
+  await waitFor(()=>expect(service.submit).toHaveBeenCalledTimes(1));
+  expect(service.signOperation.mock.calls.map(([r])=>r.transactionHex)).toEqual(['blinded','owner-authorized']);
+  expect(service.authorize).toHaveBeenCalledWith('op', {complete:true,transactionHex:'owner-and-operator'});
 });

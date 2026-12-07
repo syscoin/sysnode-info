@@ -3,11 +3,12 @@ const { test, expect } = require('@playwright/test');
 // contracts. Crypto/serialization are tested separately against the real SDK.
 const HASH = 'a'.repeat(64);
 const ADDRESS = `0x${'12'.repeat(20)}`;
-async function fixtures(page, { unknown = false, recovery = false, timeout = false, expiredFeeGrant = false, initialConnection = false, feeSigning = 'same-origin-authorized-psbt-v1' } = {}) {
+async function fixtures(page, { nativeAccount = false, nativeActive = false, unknown = false, recovery = false, timeout = false, expiredFeeGrant = false, initialConnection = false, feeSigning = 'same-origin-authorized-psbt-v1' } = {}) {
   let submitted = 0;
   let operations = [];
   const preparations = [];
-  await page.addInitScript(({ feeSigning, expiredFeeGrant, initialConnection }) => {
+  const nativeGenesis = '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194';
+  await page.addInitScript(({ nativeAccount, feeSigning, expiredFeeGrant, initialConnection }) => {
     window.__walletCalls = [];
     let feeAttempts = 0;
     const handlers = {};
@@ -22,9 +23,9 @@ async function fixtures(page, { unknown = false, recovery = false, timeout = fal
             handlers.accountsChanged?.(['tsys-test-fixture']);
             setTimeout(() => handlers.accountsChanged?.(['tsys-test-fixture']), 50);
           }
-          return ['tsys-test-fixture'];
+          return [nativeAccount ? 'bcrt1z-native-receive' : 'tsys-test-fixture'];
         }
-        if (method === 'sys_getPublicKey') return 'vpub-test-fixture';
+        if (method === 'sys_getPublicKey') return nativeAccount ? null : 'vpub-test-fixture';
         if (method === 'sys_getChangeAddress') return 'tsys-change-fixture';
         if (method === 'sys_getSentryCapabilities') return { operations: ['updateService', 'revoke'], feeSigning };
         if (method === 'sys_signSentryOperation') return { transactionHex: 'operator-authorized' };
@@ -36,14 +37,14 @@ async function fixtures(page, { unknown = false, recovery = false, timeout = fal
         throw new Error(`Unexpected method ${method}`);
       },
     };
-  }, { feeSigning, expiredFeeGrant, initialConnection });
+  }, { nativeAccount, feeSigning, expiredFeeGrant, initialConnection });
   await page.route('**/auth/me', (route) => route.fulfill({ json: { user: { id: 1, email: 'fixture@example.test', emailVerified: true, saltV: 'a'.repeat(32) } } }));
   await page.route('**/vault', (route) => route.fulfill({ status: 404, json: { error: 'not_found' } }));
   await page.route('**/api/sentry/v1/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     const method = route.request().method();
-    if (path.endsWith('/capabilities')) return route.fulfill({ json: { version: 1, network: 'testnet', chain: { genesisHash: '12'.repeat(32), era: 'legacy-v3' }, operations: ['updateService', 'revoke'] } });
-    if (path.endsWith('/nodes')) return route.fulfill({ json: [{ network: 'testnet', proTxHash: HASH, label: 'My Sentry node' }] });
+    if (path.endsWith('/capabilities')) return route.fulfill({ json: { version: 1, network: nativeAccount ? 'regtest' : 'testnet', chain: { genesisHash: nativeAccount ? nativeGenesis : '12'.repeat(32), era: 'legacy-v3' }, shrincsPaymentActive: nativeActive, operations: ['updateService', 'revoke'] } });
+    if (path.endsWith('/nodes')) return route.fulfill({ json: [{ network: nativeAccount ? 'regtest' : 'testnet', proTxHash: HASH, label: 'My Sentry node' }] });
     if (path.endsWith('/context')) return route.fulfill({ json: { chain: { genesisHash: '12'.repeat(32), era: 'legacy-v3' }, node: { proTxHash: HASH, operatorPublicKey: 'b'.repeat(96), service: recovery ? '[::]:0' : '1.2.3.4:18369', nevmAddress: '', poseBanHeight: recovery ? 10 : -1 } } });
     if (path.endsWith('/operations') && method === 'GET') return route.fulfill({ json: operations });
     if (path.endsWith('/operations') && method === 'POST') {
@@ -257,7 +258,7 @@ test('partial loading and retry retain usable resources without exposing a guess
   await page.getByRole('button', { name: 'Retry loading' }).evaluate((element) => element.scrollIntoView({ block: 'center', behavior: 'instant' }));
   await page.screenshot({ path: testInfo.outputPath('partial-loading-error-viewport-320.png') });
   resolveCapabilities();
-  await expect(page.getByLabel('Owner PQ public key')).toBeVisible();
+  await expect(page.getByLabel('Owner P2MR address')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Import nodes' })).toBeEnabled();
   historyFailed = false;
   await page.getByRole('button', { name: 'Retry loading' }).click();
@@ -269,4 +270,17 @@ test('partial loading and retry retain usable resources without exposing a guess
   await page.screenshot({ path: testInfo.outputPath('retry-ready-pq-action-viewport-320.png') });
   expect(await page.evaluate(() => window.__walletCalls.includes('sys_signSentryOperation'))).toBe(false);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+for (const active of [true, false]) test('redacted native Pali fee account with private activation ' + active, async ({ page }) => {
+  const fixture = await fixtures(page, { nativeAccount: true, nativeActive: active });
+  await page.goto('/nodes');
+  await page.getByRole('button', { name: /My Sentry node/ }).click();
+  await page.getByRole('combobox', { name: 'NEVM address', exact: true }).selectOption('set');
+  await page.getByLabel('New NEVM address').fill(ADDRESS);
+  await page.getByRole('button', { name: 'Prepare update' }).click();
+  await expect(page.getByRole('alert')).toContainText('Choose a supported fee account');
+  expect(fixture.preparations()).toEqual([]);
+  const calls = await page.evaluate(() => window.__walletCalls);
+  expect(calls).not.toContain('sys_getChangeAddress');
 });

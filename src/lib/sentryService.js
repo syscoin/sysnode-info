@@ -1,8 +1,43 @@
+import { sentryP2MRRootFromAddress } from '@sidhujag/sysweb3-sentry';
 import { apiClient } from './apiClient';
 import { paliRequest } from './paliProvider';
 
 const BASE = '/api/sentry/v1';
 const HASH = /^[0-9a-f]{64}$/;
+export const SHRINCS_OWNER_SCHEME = 'shrincs-sha256';
+const SHRINCS_OWNER = 0xc6;
+const SLH_OWNER = 0xc2;
+
+const REGTEST_GENESIS = '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194';
+const privatePaymentsActive = caps => caps?.network === 'regtest' && caps.chain?.genesisHash === REGTEST_GENESIS && caps.shrincsPaymentActive === true;
+export function supportsShrincsOwner(caps) {
+  return privatePaymentsActive(caps) && caps.allowShrincsOwner === true && Array.isArray(caps.schemes) && caps.schemes.includes(SHRINCS_OWNER_SCHEME);
+}
+
+export function ownerSuiteChanges({ operation, selection, incumbent, address, allowRegistration, capabilities, walletCaps }) {
+  const register = operation === 'register';
+  const managesOwner = register || ['updateRegistrar', 'registerOperator', 'rotateOperator'].includes(operation);
+  if (!managesOwner) return {};
+  if (selection && !['shrincs-sha256', 'slh-shake-128s'].includes(selection))
+    throw new Error('Unknown owner signature scheme.');
+  const activeSuite = register ? undefined : incumbent;
+  const explicitShrincs = address?.startsWith(SHRINCS_OWNER_SCHEME + ':');
+  if (explicitShrincs && address === SHRINCS_OWNER_SCHEME + ':') throw new Error('Enter the SHRINCS owner address.');
+  const suite = selection === 'shrincs-sha256' || explicitShrincs ? SHRINCS_OWNER :
+    selection === 'slh-shake-128s' ? SLH_OWNER : undefined;
+  if (explicitShrincs && selection === 'slh-shake-128s') throw new Error('The owner address prefix and selected signature scheme disagree.');
+  if (activeSuite === SHRINCS_OWNER || suite === SHRINCS_OWNER) {
+    if (!supportsShrincsOwner(capabilities) || (register && !allowRegistration))
+      throw new Error('SHRINCS ownership is unavailable for this network or registration mode.');
+    if (!Array.isArray(walletCaps?.schemes) || !walletCaps.schemes.includes(SHRINCS_OWNER_SCHEME))
+      throw new Error('Update Pali to authorize this SHRINCS owner.');
+  }
+  if (suite === undefined) return {};
+  if (!register && !address && suite !== activeSuite)
+    throw new Error('Enter the successor owner address to change signature schemes.');
+  return { [register ? 'ownerLeafVersion' : 'nextOwnerLeafVersion']: suite };
+}
+
 export const SENTRY_FEE_SIGNING_CAPABILITY = 'same-origin-authorized-psbt-v1';
 export const SENTRY_FEE_SIGNING_UPDATE = 'Update Pali before preparing or signing a Sentry transaction. This version cannot securely approve its network fee.';
 export function assertSentryFeeSigning(capabilities) {
@@ -34,12 +69,35 @@ export function createSentryService(client = apiClient, walletRequest = paliRequ
     submit: (id, signedPsbt) => client.post(`${BASE}/operations/${id}/submit`, { signedPsbt }).then(response),
     retry: (id) => client.post(`${BASE}/operations/${id}/retry`, {}).then(response),
     reconcile: (id) => client.get(`${BASE}/operations/${id}`).then(response),
-    async fundingIdentity() {
-      await walletRequest('sys_requestAccounts');
-      const [xpub, changeAddress] = await Promise.all([
-        walletRequest('sys_getPublicKey'), walletRequest('sys_getChangeAddress'),
-      ]);
-      if (typeof xpub !== 'string' || typeof changeAddress !== 'string') throw new Error('Invalid wallet funding identity');
+    async fundingIdentity({ capabilities, walletCaps, fundingOutpoint } = {}) {
+      const accounts = await walletRequest('sys_requestAccounts');
+      const xpub = await walletRequest('sys_getPublicKey');
+      const unsupported = 'Pali did not grant a funding key for this account. Choose a supported fee account.';
+      if (xpub === null && walletCaps?.nativeFunding === 'p2mr-address-v1' &&
+          Array.isArray(walletCaps.schemes) && walletCaps.schemes.includes(SHRINCS_OWNER_SCHEME) && privatePaymentsActive(capabilities)) {
+        if (!fundingOutpoint || !HASH.test(fundingOutpoint.txid) || !Number.isSafeInteger(fundingOutpoint.vout) ||
+            fundingOutpoint.vout < 0 || fundingOutpoint.vout > 0xffffffff)
+          throw new Error('Select one confirmed funding output for this native HD fee account.');
+        const account = await walletRequest('sys_getAccount');
+        const receive = account?.address;
+        if (!Array.isArray(accounts) || accounts.length !== 1 || accounts[0] !== receive) throw new Error(unsupported);
+        sentryP2MRRootFromAddress(receive, 'bcrt');
+        const changeAddress = await walletRequest('sys_getChangeAddress');
+        sentryP2MRRootFromAddress(changeAddress, 'bcrt');
+        if (changeAddress === receive) throw new Error('Pali must reserve a distinct native change address.');
+        return { xpub: receive, changeAddress, fundingProfile: 'p2mr-hd-v1' };
+      }
+      if (typeof xpub !== 'string' || !xpub || xpub.startsWith('p2mrw1:')) throw new Error(unsupported);
+      const fixedAddress = /^(sys|tsys|bcrt)1z/i.test(xpub);
+      if (fixedAddress) {
+        const account = await walletRequest('sys_getAccount');
+        const imported = account?.isImported === true || /^[0-9a-f]{64}$/.test(account?.paymentCommitment || '');
+        if (!imported || account.address !== xpub || account.xpub !== xpub || !accounts?.includes(xpub))
+          throw new Error(unsupported);
+      }
+      const changeAddress = await walletRequest('sys_getChangeAddress');
+      if (typeof changeAddress !== 'string' || !changeAddress || (fixedAddress && changeAddress !== xpub))
+        throw new Error('Invalid wallet change address');
       return { xpub, changeAddress };
     },
     walletCapabilities: () => walletRequest('sys_getSentryCapabilities'),
