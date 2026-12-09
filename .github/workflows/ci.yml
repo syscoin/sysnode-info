@@ -40,7 +40,7 @@ jobs:
           cache: npm
 
       - name: Checkout reviewed Sentry SDK
-        if: github.head_ref == 'codex/p2mr-sentry-management' || github.base_ref == 'codex/p2mr-sentry-management' || github.ref == 'refs/heads/codex/p2mr-sentry-management' || github.ref == 'refs/heads/codex/sysnode-guided-sentry-setup'
+        if: github.head_ref == 'codex/p2mr-sentry-management' || github.base_ref == 'codex/p2mr-sentry-management' || github.ref == 'refs/heads/codex/p2mr-sentry-management' || github.ref == 'refs/heads/codex/sysnode-guided-sentry-setup' || github.base_ref == 'codex/sysnode-guided-sentry-setup' || github.ref == 'refs/heads/codex/sysnode-sentry-setup-declutter'
         uses: actions/checkout@v4
         with:
           repository: sidhujag/sysweb3
@@ -49,7 +49,7 @@ jobs:
           persist-credentials: false
 
       - name: Cache reviewed Sentry SDK
-        if: github.head_ref == 'codex/p2mr-sentry-management' || github.base_ref == 'codex/p2mr-sentry-management' || github.ref == 'refs/heads/codex/p2mr-sentry-management' || github.ref == 'refs/heads/codex/sysnode-guided-sentry-setup'
+        if: github.head_ref == 'codex/p2mr-sentry-management' || github.base_ref == 'codex/p2mr-sentry-management' || github.ref == 'refs/heads/codex/p2mr-sentry-management' || github.ref == 'refs/heads/codex/sysnode-guided-sentry-setup' || github.base_ref == 'codex/sysnode-guided-sentry-setup' || github.ref == 'refs/heads/codex/sysnode-sentry-setup-declutter'
         run: |
           npm --prefix sdk-review/packages/sysweb3-sentry ci --ignore-scripts --include=dev
           npm --prefix sdk-review/packages/sysweb3-sentry run build
