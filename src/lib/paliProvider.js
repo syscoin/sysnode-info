@@ -69,8 +69,7 @@ export function getPali() {
 //
 // We preserve the original error on `.cause` so callers can inspect
 // the raw shape when debugging edge cases.
-export async function paliRequest(method, params) {
-  const p = readPali();
+export async function paliRequest(method, params, p = readPali()) {
   if (!p) {
     const e = new Error('pali_unavailable');
     e.code = 'pali_unavailable';

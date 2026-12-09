@@ -200,3 +200,23 @@ If you discover a security issue, please avoid opening a public issue with explo
 
 Use Node.js 26.12.1 or a newer patched 26.x release. The exact development and CI version is recorded in `.nvmrc`; run `nvm install && nvm use` before installing dependencies.
 
+
+
+### Pali mobile for Sentry management
+
+Set `SYSNODE_WALLET_CONNECT_PROJECT_ID` in the frontend server environment to
+the public identifier of a WalletConnect project that permits the deployed
+Sysnode origin. Restart the frontend server when the setting changes. The
+public config route emits only that validated identifier. With no valid
+identifier, the extension flow still works and the WalletConnect relay and
+verification frames are not added to CSP.
+
+Open Sysnode on a second device, choose **Pali mobile**, and scan its pairing
+QR in Pali. The connection uses the Syscoin `bip122` namespace and verifies the
+configured network's full genesis before pairing. Pali reviews the same
+typed Sentry operation and the separately authorized network-fee PSBT used by
+the extension. Keep Pali open while completing the approvals: deliberately
+locking or switching away from the wallet can invalidate the fee grant.
+This does not enable a same-phone background continuation or change cold-key
+custody. For a newly configured origin, qualify the QR, operation approval,
+fee approval and confirmed node link on a physical iOS and Android device.

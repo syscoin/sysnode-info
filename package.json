@@ -13,10 +13,12 @@
     "@scure/base": "^1.2.6",
     "@scure/bip32": "^2.2.0",
     "@sidhujag/sysweb3-sentry": "0.1.4",
+    "@walletconnect/sign-client": "2.26.0",
     "axios": "^1.4.0",
     "chart.js": "^4.3.0",
     "express": "^4.17.1",
     "qrcode": "^1.5.4",
+    "qrcode.react": "4.2.0",
     "react": "^18.2.0",
     "react-chartjs-2": "^5.2.0",
     "react-dom": "^18.2.0",
@@ -67,6 +69,9 @@
     "react-scripts": "5.0.1"
   },
   "overrides": {
-    "follow-redirects": "1.16.3"
+    "follow-redirects": "1.16.3",
+    "@walletconnect/jsonrpc-ws-connection": {
+      "ws": "7.5.14"
+    }
   }
 }
