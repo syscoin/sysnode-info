@@ -105,8 +105,9 @@ test('an updated session invalidates an in-flight fee signature and the old acco
   listeners.get('session_event')({ topic: TOPIC, params: { chainId: chain, event: { name:'accountsChanged', data:[address] } } });
   expect(changed).not.toHaveBeenCalled();
   listeners.get('session_update')({ topic: TOPIC });
-  reply.resolve({ psbt: 'signed-old' });
+  // The relay does not have to settle its old request before the dashboard unblocks.
   await rejection;
+  reply.resolve({ psbt: 'signed-old' });
   expect(changed).toHaveBeenCalledWith([]);
   expect(() => wallet.assertScope(scope)).toThrow(/changed/);
 });
@@ -120,4 +121,24 @@ test('a wallet read cannot quietly replace the session account', async () => {
   client.request.mockResolvedValueOnce({ address: 'sys1qotherwallet' });
   await expect(wallet.request({ method: 'sys_getAccount' })).rejects.toThrow(/changed/);
   expect(() => wallet.assertScope(scope)).toThrow(/changed/);
+});
+
+test('retires an unanswered mobile request without replaying it', async () => {
+  jest.useFakeTimers();
+  try {
+    const { wallet, client, approval, approved } = fixture();
+    const ready = wallet.connect(scope);
+    await flush();
+    approval.resolve(approved());
+    await ready;
+    client.request.mockImplementationOnce(() => new Promise(() => {}));
+    const request = wallet.request({ method: 'sys_sign', params: [{ psbt: 'reviewed' }] });
+    const rejected = expect(request).rejects.toThrow(/did not respond/);
+    jest.advanceTimersByTime(5 * 60_000);
+    await rejected;
+    expect(client.request).toHaveBeenCalledTimes(1);
+    expect(() => wallet.assertScope(scope)).toThrow(/changed/);
+  } finally {
+    jest.useRealTimers();
+  }
 });

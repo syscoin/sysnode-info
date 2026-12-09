@@ -506,7 +506,7 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
           <p>Use WalletConnect to review registration and fee approvals in Pali mobile. Keep the dashboard on a separate device and Pali open during the approvals; locking Pali between steps can require a new review.</p>
           {mobileState.connected ? <div className="sentry-actions">
             <a className="button button--ghost" href="pali://">Open Pali app</a>
-            <button type="button" className="button button--ghost" disabled={!!busy} onClick={() => mobile.disconnect()}>Disconnect mobile wallet</button>
+            <button type="button" className="button button--ghost" onClick={() => mobile.disconnect()}>Disconnect mobile wallet</button>
           </div> : <button type="button" className="button button--ghost"
             disabled={!!busy || !capabilities}
             onClick={() => perform('Waiting for Pali mobile', (assertCurrent) => connectForReview(assertCurrent))}>Connect Pali mobile</button>}

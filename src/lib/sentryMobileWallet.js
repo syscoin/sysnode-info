@@ -10,6 +10,7 @@ const METHODS = Object.freeze([
 ]);
 const EVENTS = ['accountsChanged', 'chainChanged'];
 const PAIRING_MS = 5 * 60_000;
+const REQUEST_MS = 5 * 60_000;
 
 const isProjectId = (value) => typeof value === 'string' && /^[\da-f]{32}$/i.test(value);
 
@@ -61,17 +62,19 @@ export function createSentryMobileWallet({ projectId, init = defaultClient, now 
   const emit = (event, value) => {
     for (const listener of [...listeners.get(event) || []]) listener(value);
   };
-  const invalidate = (disconnect = true) => {
+  const invalidate = (disconnect = true, error = sessionError()) => {
     generation++;
     const previous = active;
     active = undefined;
     if (pending) {
       const stop = pending.cancel;
       pending = undefined;
-      stop(sessionError());
+      stop(error);
     }
     if (previous) {
       previous.remove();
+      for (const stop of previous.requests) stop(error);
+      previous.requests.clear();
       if (disconnect) void quietDisconnect(previous.client, previous.topic);
       emit('accountsChanged', []);
     }
@@ -96,7 +99,7 @@ export function createSentryMobileWallet({ projectId, init = defaultClient, now 
       },
     };
     for (const [event, listener] of Object.entries(handlers)) client.on(event, listener);
-    active = { client, topic: session.topic, expiry: session.expiry, chain, account,
+    active = { client, topic: session.topic, expiry: session.expiry, chain, account, requests: new Set(),
       remove: () => Object.entries(handlers).forEach(([event, listener]) => client.off(event, listener)) };
     emit('state', { connected: true });
   };
@@ -178,17 +181,28 @@ export function createSentryMobileWallet({ projectId, init = defaultClient, now 
     async request({ method, params }) {
       const view = active;
       if (!view || !METHODS.includes(method) || view.expiry * 1000 <= now()) throw sessionError();
-      const result = await view.client.request({ topic: view.topic, chainId: view.chain,
-        request: { method, ...(params === undefined ? {} : { params }) } });
-      if (active !== view || view.expiry * 1000 <= now()) throw sessionError();
-      const reported = method === 'sys_requestAccounts'
-        ? Array.isArray(result) && result.length === 1 && result[0] === view.account
-        : method === 'sys_getAccount' ? result?.address === view.account : true;
-      if (!reported) {
-        invalidate();
-        throw sessionError();
+      let stop;
+      const retired = new Promise((_, reject) => { stop = reject; });
+      view.requests.add(stop);
+      const timer = setTimeout(() => {
+        if (active === view) invalidate(true, new Error('Pali mobile did not respond. Connect again and prepare a new review.'));
+      }, Math.min(REQUEST_MS, view.expiry * 1000 - now()));
+      try {
+        const result = await Promise.race([view.client.request({ topic: view.topic, chainId: view.chain,
+          request: { method, ...(params === undefined ? {} : { params }) } }), retired]);
+        if (active !== view || view.expiry * 1000 <= now()) throw sessionError();
+        const reported = method === 'sys_requestAccounts'
+          ? Array.isArray(result) && result.length === 1 && result[0] === view.account
+          : method === 'sys_getAccount' ? result?.address === view.account : true;
+        if (!reported) {
+          invalidate();
+          throw sessionError();
+        }
+        return result;
+      } finally {
+        clearTimeout(timer);
+        view.requests.delete(stop);
       }
-      return result;
     },
   };
 }
