@@ -146,11 +146,13 @@ test('an older wallet cannot prepare authority management', async () => {
 test('an older wallet cannot resume a saved fee-bearing review', async () => {
   const service = makeService();
   service.walletCapabilities.mockResolvedValue({ operations: ['updateService'] });
-  service.operations.mockResolvedValue([{ id: 'old', status: 'prepared', network: 'testnet', proTxHash: HASH }]);
+  const saved = { id: 'old', status: 'prepared', network: 'testnet', proTxHash: HASH, prepared: (await service.prepare()).prepared };
+  service.operations.mockResolvedValue([saved]);
+  service.reconcile.mockResolvedValue(saved);
   render(<MemoryRouter><SentryManagement service={service} /></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button', { name: 'Resume review' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('Update Pali before preparing or signing a Sentry transaction');
-  expect(service.reconcile).not.toHaveBeenCalled();
+  expect(service.reconcile).toHaveBeenCalledWith('old');
   expect(service.signOperation).not.toHaveBeenCalled();
 });
 test('two local approvals precede exactly one backend publication', async () => {
@@ -258,7 +260,7 @@ test('external collateral registration obtains the collateral approval before fe
   const service = makeService();
   service.capabilities.mockResolvedValue({ version: 1, network: 'testnet', chain: current.chain, operations: ['register', 'updateService'] });
   service.walletCapabilities.mockResolvedValue({ operations: ['register'], feeSigning: FEE_SIGNING });
-  service.prepare.mockResolvedValue({ id: 'registration', network: 'testnet', prepared: { request: { version: 1, operation: 'register', transactionHex: 'unsigned' }, review: { fields: { service: '1.2.3.4:18369' }, feeSatoshis: '10', authorizations: [{ id: 'collateral', role: 'collateral', scheme: 'secp256k1' }] } } });
+  service.prepare.mockResolvedValue({ id: 'registration', network: 'testnet', prepared: { request: { version: 1, operation: 'register', chain: current.chain, transactionHex: 'unsigned' }, review: { fields: { service: '1.2.3.4:18369' }, feeSatoshis: '10', authorizations: [{ id: 'collateral', role: 'collateral', scheme: 'secp256k1' }] } } });
   service.signOperation.mockResolvedValueOnce({ complete: true, transactionHex: 'fully-authorized' });
   render(<MemoryRouter><SentryManagement service={service} /></MemoryRouter>);
   await screen.findByRole('button', { name: /My test node/ });
@@ -340,13 +342,26 @@ test('a watch-list failure does not hide a recoverable operation history', async
   expect(await screen.findByRole('alert')).toHaveTextContent('Watch list temporarily unavailable');
 });
 
-test('non-registration management uses the selected watch network, not the default network', async () => {
+test('non-registration management waits for verified capability on the selected watch network', async () => {
   const service = makeService();
+  const chain = { ...current.chain, genesisHash: 'd'.repeat(64) };
   service.nodes.mockResolvedValue([{ ...node, network: 'mainnet' }]);
+  service.context.mockResolvedValue({ ...current, chain });
+  service.prepare.mockResolvedValue({ id: 'op2', network: 'mainnet', prepared: {
+    request: { operation: 'revoke', chain, transactionHex: 'abcd' },
+    review: { fields: {}, changes: {}, feeSatoshis: '100' },
+  } });
   await editRevocation(service);
   expect(service.context).toHaveBeenCalledWith('mainnet', HASH);
+  expect(screen.getByRole('button', { name: 'Prepare operation' })).toBeDisabled();
+  expect(service.prepare).not.toHaveBeenCalled();
+
+  service.capabilities.mockResolvedValue({ version: 1, network: 'mainnet', chain, operations: ['revoke'] });
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh network capabilities' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Prepare operation' })).toBeEnabled());
+  fireEvent.change(screen.getByLabelText('Revocation reason'), { target: { value: '1' } });
   fireEvent.click(screen.getByRole('button', { name: 'Prepare operation' }));
-  await screen.findByRole('button', { name: 'Review and sign in Pali' });
+  expect(await screen.findByRole('button', { name: 'Review and sign in Pali' })).toBeEnabled();
   expect(service.prepare).toHaveBeenCalledWith(expect.objectContaining({ operation: 'revoke', network: 'mainnet', proTxHash: HASH }));
 });
 
@@ -397,6 +412,80 @@ test('retry clears protocol-specific draft fields and ignores an obsolete capabi
   await act(async () => resolveOldCapabilities({ version: 1, network: 'testnet', chain: current.chain, operations: ['register'] }));
   expect(screen.queryByLabelText('Operator BLS public key')).not.toBeInTheDocument();
   expect(screen.getByText('testnet · Post-quantum')).toBeVisible();
+});
+
+test('switching watched networks never carries over capabilities and ignores an obsolete refresh', async () => {
+  const service = makeService();
+  const other = { network: 'mainnet', proTxHash: 'd'.repeat(64), label: 'Other network node' };
+  const otherChain = { genesisHash: 'e'.repeat(64), era: 'legacy-v3' };
+  const capabilitiesA = { version: 1, network: node.network, chain: current.chain,
+    operations: ['updateService', 'updateRegistrar'], collateralRollover: true, preparationActive: true };
+  const capabilitiesB = { version: 1, network: other.network, chain: otherChain, operations: ['updateService'] };
+  let oldCapabilities;
+  service.capabilities.mockResolvedValueOnce(capabilitiesA)
+    .mockImplementationOnce(() => new Promise(resolve => { oldCapabilities = resolve; }))
+    .mockResolvedValueOnce(capabilitiesB);
+  service.nodes.mockResolvedValue([node, other]);
+  service.context.mockImplementation(async (network, proTxHash) => network === other.network
+    ? { chain: otherChain, node: { ...current.node, proTxHash, rolloverCollateralInputScript: 'p2wpkh' } }
+    : current);
+  service.prepare.mockResolvedValue({ id: 'op-b', network: other.network, prepared: {
+    request: { operation: 'updateService', chain: otherChain, transactionHex: 'abcd' },
+    review: { fields: {}, changes: {}, feeSatoshis: '100' },
+  } });
+
+  render(<MemoryRouter><SentryManagement service={service} /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: /My test node/ }));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Prepare update' })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: /Other network node/ }));
+  const refresh = await screen.findByRole('button', { name: 'Refresh network capabilities' });
+  expect(service.context).toHaveBeenLastCalledWith('mainnet', other.proTxHash);
+  expect(screen.getByRole('button', { name: 'Prepare update' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Link node to Pali' })).toBeDisabled();
+  fireEvent.click(screen.getByText('Registration and authority management'));
+  fireEvent.change(screen.getByLabelText('Operation'), { target: { value: 'updateRegistrar' } });
+  expect(screen.getByRole('button', { name: 'Prepare operation' })).toBeDisabled();
+  expect(screen.queryByLabelText(/retain node seniority/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Prepare update' }));
+  expect(service.connectWallet).not.toHaveBeenCalled();
+  expect(service.fundingIdentity).not.toHaveBeenCalled();
+
+  fireEvent.click(refresh);
+  await waitFor(() => expect(service.capabilities).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole('button', { name: 'Prepare update' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh network capabilities' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Prepare update' })).toBeEnabled());
+  await act(async () => oldCapabilities(capabilitiesA));
+  expect(screen.getByText('mainnet · Legacy BLS')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Prepare update' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Prepare operation' })).toBeDisabled();
+  expect(screen.queryByLabelText(/retain node seniority/)).toBeNull();
+
+  fireEvent.change(screen.getByLabelText('NEVM address'), { target: { value: 'set' } });
+  fireEvent.change(screen.getByLabelText('New NEVM address'), { target: { value: `0x${'12'.repeat(20)}` } });
+  fireEvent.click(screen.getByRole('button', { name: 'Prepare update' }));
+  await waitFor(() => expect(service.prepare).toHaveBeenCalledWith(expect.objectContaining({
+    network: 'mainnet', proTxHash: other.proTxHash,
+  })));
+  expect(service.fundingIdentity).toHaveBeenCalledWith(expect.objectContaining({ capabilities: capabilitiesB }));
+});
+
+test('saved operations on a different capability chain stay read-only without wallet access', async () => {
+  const service = makeService();
+  const chain = { genesisHash: 'd'.repeat(64), era: 'legacy-v3' };
+  const saved = { id: 'old', status: 'prepared', network: 'mainnet', proTxHash: HASH, prepared: {
+    request: { operation: 'updateService', chain, transactionHex: 'abcd' },
+    review: { fields: {}, changes: {}, feeSatoshis: '100' },
+  } };
+  service.operations.mockResolvedValue([saved]);
+  service.reconcile.mockResolvedValue(saved);
+  service.context.mockResolvedValue({ ...current, chain });
+  render(<MemoryRouter><SentryManagement service={service} /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Resume review' }));
+  expect(await screen.findByRole('button', { name: 'Review and sign in Pali' })).toBeDisabled();
+  expect(service.connectWallet).not.toHaveBeenCalled();
+  expect(service.walletCapabilities).not.toHaveBeenCalled();
+  expect(service.signOperation).not.toHaveBeenCalled();
 });
 
 test('a capabilities retry never carries a legacy operator field into a PQ registration', async () => {
