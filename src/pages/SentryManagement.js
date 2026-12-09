@@ -67,6 +67,13 @@ function validateCapabilities(value) {
   }
   return value;
 }
+// /capabilities describes the configured backend, not an arbitrary watched
+// node. A context response is not a source of protocol or funding capabilities.
+function capabilitiesFor(capabilities, network, chain) {
+  return capabilities && chain && capabilities.network === network &&
+    capabilities.chain.genesisHash === chain.genesisHash && capabilities.chain.era === chain.era
+    ? capabilities : null;
+}
 const REVIEW_LABELS = { ownerLeafVersion: 'Owner signature suite', nextOwnerLeafVersion: 'Successor signature suite', nevmAddress: 'NEVM address', service: 'Service endpoint', operatorPayoutScript: 'Operator payout script', collateral: 'Collateral output', collateralSatoshis: 'Collateral amount (satoshis)', ownerKeyId: 'Owner key identity', votingKeyId: 'Voting key identity', payoutAddress: 'Payout address', operatorRewardBasisPoints: 'Operator reward (basis points)', operatorPublicKey: 'Operator public key', pqVotingCommitment: 'Voting P2MR root', pqOwnerCommitment: 'Owner P2MR root', ownerAddress: 'Successor owner address', votingAddress: 'Voting address', ownerSuccessorMode: 'Owner key update', pqOwnerDerivationNonce: 'Owner derivation nonce', collateralAddress: 'Collateral address', collateralSigningMessage: 'Collateral authorization message', previousPayoutAddress: 'Current payout address', previousVotingKeyId: 'Current voting key identity', previousOperatorPublicKey: 'Current operator public key', previousPQVotingCommitment: 'Current voting P2MR root', previousPQOwnerCommitment: 'Current owner P2MR root', reason: 'Revocation reason' };
 
 export default function SentryManagement({ service: suppliedService, mobileWallet } = {}) {
@@ -197,9 +204,12 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
     finally { locked.current = false; if (mounted.current) setBusy(''); }
   }
   async function select(node) {
+    if (locked.current) return;
     invalidateIntent();
+    setSelected(null); setContext(null);
     await perform('Loading node', async (assertCurrent) => {
       const value = await service.context(node.network, node.proTxHash); assertCurrent();
+      if (value?.node?.proTxHash !== node.proTxHash) throw new Error('node_state_changed');
       setSelected(node); setContext(value); setDraft(INITIAL); setManagementFields({}); setPrepared(null);
     });
   }
@@ -212,7 +222,7 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
   }
   async function linkNode() {
     await perform('Waiting for Pali to verify this node', async (assertCurrent) => {
-      await connectForReview(assertCurrent);
+      await connectForReview(assertCurrent, selectedCaps);
       const result = await service.linkNode(selected.proTxHash, context.chain.genesisHash); assertCurrent();
       if (result?.linked !== true || result.proTxHash !== selected.proTxHash || result.genesisHash !== context.chain.genesisHash) throw new Error('Pali did not confirm the selected node and network.');
       setNotice('Node linked in Pali. This did not sign or broadcast a transaction.');
@@ -228,7 +238,8 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
     setTransport(mode);
     setError('');
   }
-  async function connectForReview(assertCurrent, scope = selectedCaps || capabilities) {
+  async function connectForReview(assertCurrent, scope) {
+    if (!scope) throw new Error('invalid_capabilities');
     // A new explicit connection starts a fresh review. Retire the old account
     // binding first, so a legitimate reconnect cannot cancel itself forever.
     setPrepared(null);
@@ -261,10 +272,10 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
   async function prepare(event) {
     event.preventDefault();
     await perform('Preparing update', async (assertCurrent) => {
-      if (!capabilities?.operations.includes('updateService') || !selected) throw new Error('invalid_capabilities');
+      if (!selectedCaps?.operations.includes('updateService') || !selected) throw new Error('invalid_capabilities');
       if (needsOwnerEnrollment) throw new Error('owner_enrollment_required');
       const changes = serviceChanges(draft);
-      await connectForReview(assertCurrent);
+      await connectForReview(assertCurrent, selectedCaps);
       const walletCaps = await requireWalletFeeSupport(assertCurrent, 'updateService');
       const rate = Number(feeRate);
       if (!Number.isInteger(rate) || rate < 1 || rate > 1000) throw new Error('Fee rate must be 1 to 1000 satoshis per vbyte.');
@@ -275,12 +286,9 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
   }
   async function signAndSubmit() {
     await perform('Waiting for operator approval in Pali', async (assertCurrent) => {
-      if (!capabilities?.operations.includes(prepared?.prepared.request.operation)) throw new Error('invalid_capabilities');
+      if (!preparedCaps?.operations.includes(prepared?.prepared.request.operation)) throw new Error('invalid_capabilities');
       let request = prepared.prepared.request;
-      if (transportRef.current === 'mobile') mobile.assertScope({
-        network: prepared.network || (request.operation === 'register' ? capabilities.network : selectedCaps.network),
-        chain: request.chain,
-      });
+      if (transportRef.current === 'mobile') mobile.assertScope(preparedCaps);
       const review = prepared.prepared.review;
       const collateralMode = request.bootstrapOwnerRoot ? 'bound' : request.fundingOutpoint ? 'selected'
         : request.operation === 'register' && review.authorizations?.length === 0 ? 'funded'
@@ -290,7 +298,7 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
         const walletCaps = await requireWalletFeeSupport(assertCurrent, request.operation, collateralMode);
         if (review.authorizations?.some(item => item.scheme === SHRINCS_OWNER_SCHEME) ||
             [review.fields?.ownerLeafVersion, review.fields?.nextOwnerLeafVersion].some(value => Number(value) === 0xc6)) {
-          if (!supportsShrincsOwner(request.operation === 'register' ? capabilities : selectedCaps) || !walletCaps.schemes?.includes(SHRINCS_OWNER_SCHEME))
+          if (!supportsShrincsOwner(preparedCaps) || !walletCaps.schemes?.includes(SHRINCS_OWNER_SCHEME))
             throw new Error('This network and Pali must both support SHRINCS owners before signing.');
         }
         authorization = await service.signOperation(request); assertCurrent();
@@ -311,7 +319,7 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
       if (request.operation === 'register') setManagementFields({});
       else if (collateralMode === 'rollover')
         setManagementFields(old => ({ ...old, rollover: false, collateralDescriptor: '' }));
-      updateOperations((items) => [{ id, network: prepared.network || capabilities.network, status: 'submission_unknown' }, ...items.filter((item) => item.id !== id)]);
+      updateOperations((items) => [{ id, network: preparedCaps.network, status: 'submission_unknown' }, ...items.filter((item) => item.id !== id)]);
       try {
         const result = await service.submit(id, signed);
         if (mounted.current) {
@@ -328,7 +336,7 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
   async function prepareManagement(event) {
     event.preventDefault();
     await perform('Preparing node operation', async (assertCurrent) => {
-      if (!capabilities?.operations.includes(managementOperation) || (managementOperation !== 'register' && !selected)) throw new Error('invalid_capabilities');
+      if (!managementCaps?.operations.includes(managementOperation) || (managementOperation !== 'register' && !selected)) throw new Error('invalid_capabilities');
       if (needsOwnerEnrollment && managementOperation !== 'register' &&
           (!firstOwnerEnrollment || !managementFields.ownerAddress?.trim())) throw new Error('owner_enrollment_required');
       if ((collateralMode === 'funded' && !canFundCollateral) ||
@@ -413,22 +421,21 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
   }
   async function resumeOperation(id) {
     await perform('Restoring saved review', async (assertCurrent) => {
-      const usingMobile = transportRef.current === 'mobile';
-      let walletCaps;
-      if (!usingMobile) {
-        await connectForReview(assertCurrent);
-        walletCaps = await requireWalletFeeSupport(assertCurrent);
-      }
       const result = await service.reconcile(id); assertCurrent();
       if (result.status !== 'prepared') throw new Error('This operation has already been submitted. Use Check status.');
-      if (usingMobile) {
-        await connectForReview(assertCurrent, { network: result.network, chain: result.prepared.request.chain });
-        walletCaps = await requireWalletFeeSupport(assertCurrent);
-      }
-      if (!walletCaps.operations?.includes(result.prepared.request.operation)) throw new Error('method_not_supported');
-      if (result.prepared.request.operation !== 'register') {
+      const request = result.prepared.request;
+      let scope = capabilitiesFor(capabilities, result.network, request.chain);
+      if (request.operation !== 'register') {
         const value = await service.context(result.network, result.proTxHash); assertCurrent();
+        if (value?.node?.proTxHash !== result.proTxHash) throw new Error('node_state_changed');
         setContext(value); setSelected({ network: result.network, proTxHash: result.proTxHash });
+        scope = capabilitiesFor(scope, result.network, value.chain);
+      }
+      // Saved details can be inspected while the matching protocol is
+      // unavailable, but do not request wallet access on another network.
+      if (scope?.operations.includes(request.operation)) {
+        await connectForReview(assertCurrent, scope);
+        await requireWalletFeeSupport(assertCurrent, request.operation);
       }
       setPrepared({ id: result.id, network: result.network, prepared: result.prepared });
     });
@@ -436,18 +443,22 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
   async function linkRegisteredNode(operation) {
     await perform('Linking confirmed registration in Pali', async (assertCurrent) => {
       const registered = await service.context(operation.network, operation.txid); assertCurrent();
-      await connectForReview(assertCurrent, { network: operation.network, chain: registered.chain });
+      if (registered?.node?.proTxHash !== operation.txid) throw new Error('node_state_changed');
+      await connectForReview(assertCurrent, capabilitiesFor(capabilities, operation.network, registered.chain));
       const result = await service.linkNode(operation.txid, registered.chain.genesisHash); assertCurrent();
       if (result?.linked !== true || result.genesisHash !== registered.chain.genesisHash || result.proTxHash !== operation.txid) throw new Error('Pali did not confirm the registered node.');
       setNotice('Registered node linked in Pali. Its public identity and owned collateral are now tracked there.');
     });
   }
   const request = prepared?.prepared;
-  const selectedCaps = !context || !selected || (capabilities?.network === selected.network && capabilities?.chain?.genesisHash === context.chain?.genesisHash) ? capabilities :
-    { ...capabilities, network: selected.network, chain: context.chain, allowShrincsOwner: context.allowShrincsOwner === true, shrincsPaymentActive: context.shrincsPaymentActive === true };
+  const selectedCaps = selected && context?.node?.proTxHash === selected.proTxHash
+    ? capabilitiesFor(capabilities, selected.network, context.chain) : null;
   const managementCaps = managementOperation === 'register' ? capabilities : selectedCaps;
-  const pq = capabilities?.chain.era === 'pq-v4';
-  const needsOwnerEnrollment = !!context?.node && (pq || context.chain?.era === 'pq-v4') && !context.node.pqOwnerRecord;
+  const connectionCaps = selected ? selectedCaps : capabilities;
+  const requestCaps = request?.request.operation === 'register' ? capabilities : selectedCaps;
+  const preparedCaps = capabilitiesFor(requestCaps, prepared?.network || requestCaps?.network, request?.request.chain);
+  const pq = managementCaps?.chain.era === 'pq-v4';
+  const needsOwnerEnrollment = selectedCaps?.chain.era === 'pq-v4' && !context.node.pqOwnerRecord;
   const firstOwnerEnrollment = needsOwnerEnrollment && managementOperation === 'updateRegistrar';
   const canFundCollateral = managementOperation === 'register' && pq && capabilities?.fundedRegistration === true;
   const canRegisterBound = managementOperation === 'register' && pq && capabilities?.boundCollateralRegistration === true;
@@ -456,7 +467,7 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
   const selectedFunding = canFundCollateral && capabilities.selectedFundingRegistration === true && collateralMode === 'selected';
   const boundRegistration = canRegisterBound && collateralMode === 'bound';
   const fundedRegistration = canFundCollateral && (collateralMode === 'funded' || selectedFunding);
-  const canRollCollateral = managementOperation === 'updateRegistrar' && capabilities?.collateralRollover === true &&
+  const canRollCollateral = managementOperation === 'updateRegistrar' && managementCaps?.collateralRollover === true &&
     context?.node?.rolloverCollateralInputScript === 'p2wpkh';
   const rollover = canRollCollateral && managementFields.rollover === true;
   let descriptorAddress = '';
@@ -508,8 +519,8 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
             <a className="button button--ghost" href="pali://">Open Pali app</a>
             <button type="button" className="button button--ghost" onClick={() => mobile.disconnect()}>Disconnect mobile wallet</button>
           </div> : <button type="button" className="button button--ghost"
-            disabled={!!busy || !capabilities}
-            onClick={() => perform('Waiting for Pali mobile', (assertCurrent) => connectForReview(assertCurrent))}>Connect Pali mobile</button>}
+            disabled={!!busy || !connectionCaps}
+            onClick={() => perform('Waiting for Pali mobile', (assertCurrent) => connectForReview(assertCurrent, connectionCaps))}>Connect Pali mobile</button>}
           {mobileState.pairing && <div className="sentry-pairing">
             <p>Scan in Pali on your phone. Never share this pairing code.</p>
             <QRCodeSVG value={mobileState.pairing} title="Pali mobile pairing QR" size={192} marginSize={4} />
@@ -577,7 +588,7 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
             {!pq && !firstOwnerEnrollment && managementField('operatorPublicKey', managementOperation === 'register' ? 'Operator BLS public key' : 'New operator BLS public key (leave blank to keep)', { required: managementOperation === 'register', maxLength: 96 })}
             {managementOperation === 'updateRegistrar' && (!firstOwnerEnrollment || context.node.pqVotingCommitment === undefined) &&
               managementField('votingAddress', firstOwnerEnrollment ? 'First voting P2MR address (optional)' : 'New voting address (leave blank to keep)')}
-            {(pq || firstOwnerEnrollment || capabilities?.preparationActive) && managementOperation === 'updateRegistrar' &&
+            {(pq || firstOwnerEnrollment || managementCaps?.preparationActive) && managementOperation === 'updateRegistrar' &&
               managementField('ownerAddress', firstOwnerEnrollment ? 'First owner P2MR address' : 'Successor owner P2MR address (leave blank for automatic rotation)', { required: firstOwnerEnrollment })}
           </>}
           {(managementOperation === 'registerOperator' || managementOperation === 'rotateOperator') && <>
@@ -589,7 +600,7 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
           </>}
           {managementOperation === 'revoke' && <label>Revocation reason<select value={managementFields.reason || '0'} onChange={(event) => managementChange('reason', event.target.value)} disabled={!!busy}><option value="0">Unspecified</option><option value="1">Termination of service</option><option value="2">Compromised keys</option><option value="3">Change of keys</option></select></label>}
           {managementOperation === 'revoke' && <p className="auth-alert auth-alert--error">Revocation disables the node operator. It does not spend or transfer the collateral.</p>}
-          <button className="button button--primary" disabled={!!busy || !capabilities?.operations?.includes(managementOperation) || (managementOperation !== 'register' && (!selected || (needsOwnerEnrollment && !firstOwnerEnrollment)))}>Prepare operation</button>
+          <button className="button button--primary" disabled={!!busy || !managementCaps?.operations.includes(managementOperation) || (managementOperation !== 'register' && (!selected || (needsOwnerEnrollment && !firstOwnerEnrollment)))}>Prepare operation</button>
         </form>}
       </details>
       <div className="auth-card"><h2>Your nodes</h2>
@@ -601,7 +612,11 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
       {context && <div className="auth-card"><h2>{selected.label || 'Node registration'}</h2>
         <dl><dt>ProTx hash</dt><dd>{context.node.proTxHash}</dd><dt>Operator public key</dt><dd>{context.node.operatorPublicKey || 'Not enrolled'}</dd><dt>Current service</dt><dd>{['0.0.0.0:0', '[::]:0'].includes(context.node.service) ? 'Not configured' : context.node.service}</dd><dt>Current NEVM address</dt><dd>{context.node.nevmAddress || 'Not registered'}</dd></dl>
         {context.node.poseBanHeight >= 0 && <p className="auth-alert">This node requires service recovery. Set its public IP and port, keeping the NEVM address unchanged. After confirmation, you can update NEVM separately.</p>}
-        <button type="button" className="button button--ghost" disabled={!!busy} onClick={linkNode}>Link node to Pali</button>
+        {!selectedCaps && <div>
+          <p role="status">This node is read-only until capabilities for its network and protocol are verified.</p>
+          <button type="button" className="button button--ghost" disabled={!!busy} onClick={loadBootstrap}>Refresh network capabilities</button>
+        </div>}
+        <button type="button" className="button button--ghost" disabled={!!busy || !selectedCaps} onClick={linkNode}>Link node to Pali</button>
         <p>Pali independently verifies the node and asks before saving its public metadata. If this wallet owns the collateral, Pali protects that exact output. Import signing keys directly in Pali, never here.</p>
         {needsOwnerEnrollment ? <p>{ERROR_COPY.owner_enrollment_required} Choose “Enroll the first P2MR owner” under Registration and authority management.</p> : <form onSubmit={prepare}>
           <label>NEVM address<select value={draft.nevmMode} onChange={field('nevmMode')} disabled={!!busy}><option value="keep">Keep current registration</option><option value="set">Add or update address</option><option value="remove">Remove registration</option></select></label>
@@ -611,7 +626,7 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
           {draft.serviceMode === 'set' && <label>Public IP and port<input value={draft.service} onChange={field('service')} required /></label>}
           <label>Operator payout<select value={draft.payoutMode} onChange={field('payoutMode')} disabled={!!busy}><option value="keep">Keep current payout</option><option value="set">Update payout address</option><option value="remove">Remove operator payout</option></select></label>
           {draft.payoutMode === 'set' && <label>New payout address<input value={draft.payout} onChange={field('payout')} required /></label>}
-          <button className="button button--primary" disabled={!!busy || !capabilities?.operations?.includes('updateService')}>Prepare update</button>
+          <button className="button button--primary" disabled={!!busy || !selectedCaps?.operations.includes('updateService')}>Prepare update</button>
         </form>}
       </div>}
       {request && <div className="auth-card" aria-label="Review node update"><h2>Review before signing</h2>
@@ -619,7 +634,7 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
           ['ownerLeafVersion', 'nextOwnerLeafVersion'].includes(name) && Number(value) === 0xc2 ? 'SLH-DSA SHAKE-128s' : value}</dd></React.Fragment>)}<dt>Network fee (satoshis)</dt><dd>{request.review.feeSatoshis}</dd></dl>
         {!!request.review.authorizations?.length && <><h3>Required approvals</h3><ul>{request.review.authorizations.map((authorization) => <li key={authorization.id}>{authorization.role} · {authorization.scheme}</li>)}</ul></>}
         <p>Pali independently checks the node authorities and transaction. Approve each required authority, then the network fee. No private key is shared with Sysnode.</p>
-        <div className="sentry-actions"><button className="button button--primary" onClick={signAndSubmit} disabled={!!busy || !capabilities?.operations.includes(request.request.operation)}>Review and sign in Pali</button><button className="button button--ghost" onClick={() => invalidateIntent()} disabled={!!busy}>Cancel review</button></div>
+        <div className="sentry-actions"><button className="button button--primary" onClick={signAndSubmit} disabled={!!busy || !preparedCaps?.operations.includes(request.request.operation)}>Review and sign in Pali</button><button className="button button--ghost" onClick={() => invalidateIntent()} disabled={!!busy}>Cancel review</button></div>
       </div>}
       <div className="auth-card"><h2>Operation history</h2><p>Submission records survive reloads. Check status after a connection loss. You can retry the identical signed transaction without creating a new payment or signing again; this is never automatic.</p>
         {operations.length === 0 ? <p>No operations yet.</p> : <ul>{operations.map((operation) => <li key={operation.id}><strong>{operation.status.replace(/_/g, ' ')}</strong> · {operation.network}<code>{operation.txid || operation.id}</code><div className="sentry-actions">{operation.status === 'prepared' && <button className="button button--ghost" disabled={!!busy} onClick={() => resumeOperation(operation.id)}>Resume review</button>}{operation.status === 'confirmed' && operation.operation === 'register' && <button className="button button--ghost" disabled={!!busy} onClick={() => linkRegisteredNode(operation)}>Link registered node to Pali</button>}{['submission_unknown', 'submitting', 'submitted'].includes(operation.status) && <button className="button button--ghost" disabled={!!busy} onClick={() => retryOperation(operation.id)}>Retry identical transaction</button>}<button className="button button--ghost" disabled={!!busy} onClick={() => refreshOperation(operation.id)}>Check status</button></div></li>)}</ul>}
