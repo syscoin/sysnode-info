@@ -1,8 +1,11 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import PageMeta from '../components/PageMeta';
 import NodeImport from '../components/NodeImport';
-import { getPali } from '../lib/paliProvider';
-import { assertSentryFeeSigning, SHRINCS_OWNER_SCHEME, normalizeProTxHash, ownerSuiteChanges, supportsShrincsOwner, serviceChanges, sentryService, SENTRY_FEE_SIGNING_UPDATE, SENTRY_OPERATIONS } from '../lib/sentryService';
+import { QRCodeSVG } from 'qrcode.react';
+import { getPali, paliRequest } from '../lib/paliProvider';
+import { createSentryMobileWallet } from '../lib/sentryMobileWallet';
+import { assertSentryFeeSigning, SHRINCS_OWNER_SCHEME, normalizeProTxHash, ownerSuiteChanges, supportsShrincsOwner, serviceChanges, createSentryService, SENTRY_FEE_SIGNING_UPDATE, SENTRY_OPERATIONS } from '../lib/sentryService';
+import { MAX_SENTRY_DESCRIPTOR_LENGTH, parseSentryCollateralDescriptor } from '../lib/sentryCollateralDescriptor';
 import './SentryManagement.css';
 
 const ERROR_COPY = {
@@ -66,7 +69,26 @@ function validateCapabilities(value) {
 }
 const REVIEW_LABELS = { ownerLeafVersion: 'Owner signature suite', nextOwnerLeafVersion: 'Successor signature suite', nevmAddress: 'NEVM address', service: 'Service endpoint', operatorPayoutScript: 'Operator payout script', collateral: 'Collateral output', collateralSatoshis: 'Collateral amount (satoshis)', ownerKeyId: 'Owner key identity', votingKeyId: 'Voting key identity', payoutAddress: 'Payout address', operatorRewardBasisPoints: 'Operator reward (basis points)', operatorPublicKey: 'Operator public key', pqVotingCommitment: 'Voting P2MR root', pqOwnerCommitment: 'Owner P2MR root', ownerAddress: 'Successor owner address', votingAddress: 'Voting address', ownerSuccessorMode: 'Owner key update', pqOwnerDerivationNonce: 'Owner derivation nonce', collateralAddress: 'Collateral address', collateralSigningMessage: 'Collateral authorization message', previousPayoutAddress: 'Current payout address', previousVotingKeyId: 'Current voting key identity', previousOperatorPublicKey: 'Current operator public key', previousPQVotingCommitment: 'Current voting P2MR root', previousPQOwnerCommitment: 'Current owner P2MR root', reason: 'Revocation reason' };
 
-export default function SentryManagement({ service = sentryService }) {
+export default function SentryManagement({ service: suppliedService, mobileWallet } = {}) {
+  const [mobile] = useState(() => mobileWallet || createSentryMobileWallet());
+  const [transport, setTransport] = useState(() => !suppliedService && !getPali() && mobile.available ? 'mobile' : 'extension');
+  const transportRef = useRef(transport);
+  const [mobileState, setMobileState] = useState({ connected: false });
+  const [mobileAvailable, setMobileAvailable] = useState(mobile.available);
+  useEffect(() => {
+    if (mobileWallet || suppliedService) return undefined;
+    const controller = new AbortController();
+    fetch('/sentry-wallet-config.json', { credentials: 'omit', cache: 'no-store', redirect: 'error', signal: controller.signal })
+      .then(response => response.ok ? response.json() : null)
+      .then(config => {
+        if (!controller.signal.aborted) setMobileAvailable(mobile.configure(config?.walletConnectProjectId));
+      })
+      .catch(() => { /* The injected extension remains available. */ });
+    return () => controller.abort();
+  }, [mobile, mobileWallet, suppliedService]);
+  const selectedProvider = useCallback(() => transportRef.current === 'mobile' ? mobile : getPali(), [mobile]);
+  const service = useMemo(() => suppliedService || createSentryService(undefined, (method, params) =>
+    paliRequest(method, params, selectedProvider())), [selectedProvider, suppliedService]);
   const [capabilities, setCapabilities] = useState(null);
   const [nodes, setNodes] = useState([]);
   const [operations, setOperations] = useState([]);
@@ -75,6 +97,7 @@ export default function SentryManagement({ service = sentryService }) {
   const [draft, setDraft] = useState(INITIAL);
   const [prepared, setPrepared] = useState(null);
   const [managementOperation, setManagementOperation] = useState('register');
+  const [showSetup] = useState(() => new URLSearchParams(window.location.search).get('setup') === 'register');
   const [managementFields, setManagementFields] = useState({});
   const [feeRate, setFeeRate] = useState('10');
   const [busy, setBusy] = useState('');
@@ -94,14 +117,15 @@ export default function SentryManagement({ service = sentryService }) {
   const field = (key) => (event) => { invalidateIntent(); setDraft((value) => ({ ...value, [key]: event.target.value })); };
   const managementChange = (name, value) => {
     invalidateIntent();
-    setManagementFields(old => ({ ...old, ...(name === 'collateralMode' ? { ownerScheme: '' } : {}), [name]: value }));
+    setManagementFields(old => ({ ...old, ...(['collateralMode', 'rollover'].includes(name) ? { collateralDescriptor: '' } : {}),
+      ...(name === 'collateralMode' ? { ownerScheme: '' } : {}), [name]: value }));
   };
   const updateOperations = (value) => { historyRevision.current += 1; setOperations(value); };
   const updateNodes = (value) => { watchesRevision.current += 1; setNodes(value); };
   const importBusy = useCallback((value) => { locked.current = value; setBusy(value ? 'Importing nodes' : ''); }, []);
   const bindProvider = useCallback((accounts) => {
     providerCleanup.current();
-    const provider = getPali();
+    const provider = selectedProvider();
     const changed = () => { invalidateIntent('context_changed'); setError(ERROR_COPY.context_changed); };
     const selected = JSON.stringify(accounts);
     const accountsChanged = (next) => {
@@ -112,7 +136,7 @@ export default function SentryManagement({ service = sentryService }) {
     };
     provider?.on?.('accountsChanged', accountsChanged); provider?.on?.('chainChanged', changed);
     providerCleanup.current = () => { provider?.removeListener?.('accountsChanged', accountsChanged); provider?.removeListener?.('chainChanged', changed); };
-  }, [invalidateIntent]);
+  }, [invalidateIntent, selectedProvider]);
   const loadBootstrap = useCallback(() => {
     const token = ++bootstrapGeneration.current;
     const historyAtStart = historyRevision.current;
@@ -154,12 +178,15 @@ export default function SentryManagement({ service = sentryService }) {
 
   useEffect(() => {
     mounted.current = true;
+    mobile.on('state', setMobileState);
     loadBootstrap();
     return () => {
       mounted.current = false; generation.current += 1; bootstrapGeneration.current += 1;
       providerCleanup.current();
+      mobile.removeListener('state', setMobileState);
+      mobile.disconnect();
     };
-  }, [loadBootstrap, invalidateIntent]);
+  }, [loadBootstrap, mobile]);
   async function perform(phase, fn) {
     if (locked.current) return;
     locked.current = true; setBusy(phase); setError(''); setNotice('');
@@ -191,12 +218,26 @@ export default function SentryManagement({ service = sentryService }) {
       setNotice('Node linked in Pali. This did not sign or broadcast a transaction.');
     });
   }
-  async function connectForReview(assertCurrent) {
+  function chooseTransport(mode) {
+    if (locked.current || mode === transportRef.current) return;
+    providerCleanup.current();
+    providerCleanup.current = () => {};
+    invalidateIntent('context_changed');
+    if (mode === 'extension') mobile.disconnect();
+    transportRef.current = mode;
+    setTransport(mode);
+    setError('');
+  }
+  async function connectForReview(assertCurrent, scope = selectedCaps || capabilities) {
     // A new explicit connection starts a fresh review. Retire the old account
     // binding first, so a legitimate reconnect cannot cancel itself forever.
     setPrepared(null);
     providerCleanup.current();
     providerCleanup.current = () => {};
+    if (transportRef.current === 'mobile') {
+      await mobile.connect(scope); assertCurrent();
+      mobile.assertScope(scope);
+    }
     const accounts = await service.connectWallet(); assertCurrent();
     if (!Array.isArray(accounts) || accounts.length !== 1 || typeof accounts[0] !== 'string' || !accounts[0]) throw new Error('Pali did not confirm the selected account.');
     // The initial permission grant legitimately emits accountsChanged. Bind
@@ -236,6 +277,10 @@ export default function SentryManagement({ service = sentryService }) {
     await perform('Waiting for operator approval in Pali', async (assertCurrent) => {
       if (!capabilities?.operations.includes(prepared?.prepared.request.operation)) throw new Error('invalid_capabilities');
       let request = prepared.prepared.request;
+      if (transportRef.current === 'mobile') mobile.assertScope({
+        network: prepared.network || (request.operation === 'register' ? capabilities.network : selectedCaps.network),
+        chain: request.chain,
+      });
       const review = prepared.prepared.review;
       const collateralMode = request.bootstrapOwnerRoot ? 'bound' : request.fundingOutpoint ? 'selected'
         : request.operation === 'register' && review.authorizations?.length === 0 ? 'funded'
@@ -263,6 +308,9 @@ export default function SentryManagement({ service = sentryService }) {
       // durable server history for readback after reload or disconnect.
       const id = prepared.id;
       setPrepared(null);
+      if (request.operation === 'register') setManagementFields({});
+      else if (collateralMode === 'rollover')
+        setManagementFields(old => ({ ...old, rollover: false, collateralDescriptor: '' }));
       updateOperations((items) => [{ id, network: prepared.network || capabilities.network, status: 'submission_unknown' }, ...items.filter((item) => item.id !== id)]);
       try {
         const result = await service.submit(id, signed);
@@ -283,12 +331,15 @@ export default function SentryManagement({ service = sentryService }) {
       if (!capabilities?.operations.includes(managementOperation) || (managementOperation !== 'register' && !selected)) throw new Error('invalid_capabilities');
       if (needsOwnerEnrollment && managementOperation !== 'register' &&
           (!firstOwnerEnrollment || !managementFields.ownerAddress?.trim())) throw new Error('owner_enrollment_required');
-      await connectForReview(assertCurrent);
-      if ((managementFields.collateralMode === 'funded' && !canFundCollateral) ||
-          (managementFields.collateralMode === 'selected' && !selectedFunding) ||
-          (managementFields.collateralMode === 'bound' && !boundRegistration) || (managementFields.rollover === true && !canRollCollateral))
+      if ((collateralMode === 'funded' && !canFundCollateral) ||
+          (collateralMode === 'selected' && !selectedFunding) ||
+          (collateralMode === 'bound' && !boundRegistration) || (managementFields.rollover === true && !canRollCollateral))
         throw new Error('The verified network or collateral no longer supports this operation.');
-      const walletCaps = await requireWalletFeeSupport(assertCurrent, managementOperation, rollover ? 'rollover' : managementFields.collateralMode);
+      const descriptor = fundedRegistration || boundRegistration || rollover
+        ? parseSentryCollateralDescriptor(managementFields.collateralDescriptor, managementCaps, boundRegistration)
+        : null;
+      await connectForReview(assertCurrent, managementCaps);
+      const walletCaps = await requireWalletFeeSupport(assertCurrent, managementOperation, rollover ? 'rollover' : collateralMode);
       const changes = {};
       for (const key of ['service', 'ownerAddress', 'votingAddress', 'operatorPublicKey', 'payoutAddress']) {
         if (boundRegistration && key === 'ownerAddress') continue;
@@ -304,17 +355,14 @@ export default function SentryManagement({ service = sentryService }) {
         if (!new RegExp(`^[0-9a-fA-F]{${bytes * 2}}$`).test(changes.operatorPublicKey)) throw new Error(`Enter the ${bytes}-byte operator public key.`);
       }
       if (fundedRegistration || rollover) {
-        changes.collateralAddress = (managementFields.collateralAddress || '').trim();
-        if (!changes.collateralAddress) throw new Error('Enter the new collateral P2MR address.');
-        changes.collateralKeyCommitment = (managementFields.collateralKeyCommitment || '').trim().toLowerCase();
-        if (!/^(?!0+$)[0-9a-f]{64}$/.test(changes.collateralKeyCommitment)) throw new Error('Enter the 32-byte public collateral key commitment.');
+        changes.collateralAddress = descriptor.address;
+        changes.collateralKeyCommitment = descriptor.keyCommitment;
       }
       if (boundRegistration) {
-        const coldKeyCommitment = (managementFields.collateralKeyCommitment || '').trim().toLowerCase();
-        const bootstrapOwnerRoot = (managementFields.bootstrapOwnerRoot || '').trim().toLowerCase();
-        if (![coldKeyCommitment, bootstrapOwnerRoot].every(value => /^(?!0+$)[0-9a-f]{64}$/.test(value)))
-          throw new Error('Enter both 32-byte commitments from the funded collateral descriptor.');
-        changes.boundCollateral = {coldKeyCommitment, bootstrapOwnerRoot};
+        changes.boundCollateral = {
+          coldKeyCommitment: descriptor.keyCommitment,
+          bootstrapOwnerRoot: descriptor.bootstrapOwnerRoot,
+        };
       }
       if (managementOperation === 'register') changes.operatorRewardBasisPoints = Number(managementFields.operatorRewardBasisPoints || 0);
       if (managementOperation === 'revoke') changes.reason = Number(managementFields.reason || 0);
@@ -330,10 +378,21 @@ export default function SentryManagement({ service = sentryService }) {
       if (fundingOutpoint && (!Number.isSafeInteger(fundingOutpoint.vout) || fundingOutpoint.vout < 0 || fundingOutpoint.vout > 0xffffffff))
         throw new Error('Enter a valid funding output index.');
       const funding = await service.fundingIdentity({ capabilities: managementCaps, walletCaps, fundingOutpoint }); assertCurrent();
+      const collateralOutpoint = managementOperation === 'register' && !fundedRegistration
+        ? { txid: normalizeProTxHash(managementFields.collateralTxid), vout: Number(managementFields.collateralVout) }
+        : undefined;
       const result = await service.prepare({ operation: managementOperation, network: managementOperation === 'register' ? capabilities.network : selected.network, feeRate: rate,
-        ...(managementOperation !== 'register' ? { proTxHash: selected.proTxHash } : fundedRegistration ? {} : { collateralOutpoint: { txid: normalizeProTxHash(managementFields.collateralTxid), vout: Number(managementFields.collateralVout) } }),
+        ...(managementOperation !== 'register' ? { proTxHash: selected.proTxHash } : {}),
+        ...(collateralOutpoint ? { collateralOutpoint } : {}),
         ...(fundingOutpoint ? { fundingOutpoint } : {}),
         changes, ...funding }); assertCurrent();
+      if (descriptor) {
+        const preview = result?.prepared?.review?.fields;
+        if (result?.prepared?.request?.operation !== managementOperation || preview?.collateralAddress !== descriptor.address ||
+            (boundRegistration && preview.collateral !== `${collateralOutpoint.txid}:${collateralOutpoint.vout}`) ||
+            (selectedFunding && preview.selectedFundingOutpoint !== `${fundingOutpoint.txid}:${fundingOutpoint.vout}`))
+          throw new Error('The prepared transaction does not match the collateral you entered. Nothing was signed.');
+      }
       setPrepared(result);
     });
   }
@@ -354,22 +413,30 @@ export default function SentryManagement({ service = sentryService }) {
   }
   async function resumeOperation(id) {
     await perform('Restoring saved review', async (assertCurrent) => {
-      await connectForReview(assertCurrent);
-      const walletCaps = await requireWalletFeeSupport(assertCurrent);
+      const usingMobile = transportRef.current === 'mobile';
+      let walletCaps;
+      if (!usingMobile) {
+        await connectForReview(assertCurrent);
+        walletCaps = await requireWalletFeeSupport(assertCurrent);
+      }
       const result = await service.reconcile(id); assertCurrent();
       if (result.status !== 'prepared') throw new Error('This operation has already been submitted. Use Check status.');
+      if (usingMobile) {
+        await connectForReview(assertCurrent, { network: result.network, chain: result.prepared.request.chain });
+        walletCaps = await requireWalletFeeSupport(assertCurrent);
+      }
       if (!walletCaps.operations?.includes(result.prepared.request.operation)) throw new Error('method_not_supported');
       if (result.prepared.request.operation !== 'register') {
         const value = await service.context(result.network, result.proTxHash); assertCurrent();
         setContext(value); setSelected({ network: result.network, proTxHash: result.proTxHash });
       }
-      setPrepared({ id: result.id, prepared: result.prepared });
+      setPrepared({ id: result.id, network: result.network, prepared: result.prepared });
     });
   }
   async function linkRegisteredNode(operation) {
     await perform('Linking confirmed registration in Pali', async (assertCurrent) => {
-      await connectForReview(assertCurrent);
       const registered = await service.context(operation.network, operation.txid); assertCurrent();
+      await connectForReview(assertCurrent, { network: operation.network, chain: registered.chain });
       const result = await service.linkNode(operation.txid, registered.chain.genesisHash); assertCurrent();
       if (result?.linked !== true || result.genesisHash !== registered.chain.genesisHash || result.proTxHash !== operation.txid) throw new Error('Pali did not confirm the registered node.');
       setNotice('Registered node linked in Pali. Its public identity and owned collateral are now tracked there.');
@@ -384,12 +451,34 @@ export default function SentryManagement({ service = sentryService }) {
   const firstOwnerEnrollment = needsOwnerEnrollment && managementOperation === 'updateRegistrar';
   const canFundCollateral = managementOperation === 'register' && pq && capabilities?.fundedRegistration === true;
   const canRegisterBound = managementOperation === 'register' && pq && capabilities?.boundCollateralRegistration === true;
-  const selectedFunding = canFundCollateral && capabilities.selectedFundingRegistration === true && managementFields.collateralMode === 'selected';
-  const boundRegistration = canRegisterBound && managementFields.collateralMode === 'bound';
-  const fundedRegistration = canFundCollateral && (managementFields.collateralMode === 'funded' || selectedFunding);
+  const collateralMode = managementOperation !== 'register' ? undefined :
+    managementFields.collateralMode || (canFundCollateral ? 'funded' : 'existing');
+  const selectedFunding = canFundCollateral && capabilities.selectedFundingRegistration === true && collateralMode === 'selected';
+  const boundRegistration = canRegisterBound && collateralMode === 'bound';
+  const fundedRegistration = canFundCollateral && (collateralMode === 'funded' || selectedFunding);
   const canRollCollateral = managementOperation === 'updateRegistrar' && capabilities?.collateralRollover === true &&
     context?.node?.rolloverCollateralInputScript === 'p2wpkh';
   const rollover = canRollCollateral && managementFields.rollover === true;
+  let descriptorAddress = '';
+  if (managementFields.collateralDescriptor && (fundedRegistration || boundRegistration || rollover)) {
+    try {
+      descriptorAddress = parseSentryCollateralDescriptor(managementFields.collateralDescriptor, managementCaps, boundRegistration).address;
+    } catch {
+      // The actionable error is shown on Prepare; pasted data is never echoed.
+    }
+  }
+  const collateralField = () => <div className="sentry-descriptor">
+    <label>Public cold-wallet descriptor
+      <textarea value={managementFields.collateralDescriptor || ''} aria-describedby="sentry-descriptor-help"
+        onChange={event => managementChange('collateralDescriptor', event.target.value)}
+        autoComplete="off" spellCheck={false} rows={3} maxLength={MAX_SENTRY_DESCRIPTOR_LENGTH} required disabled={!!busy} />
+    </label>
+    <div id="sentry-descriptor-help" className="auth-card__hint">
+      <p>Run this in the cold Core wallet and paste its public JSON output. Keep the private key and backup offline.</p>
+      <code>{boundRegistration ? 'protx_generate_collateral_key "bootstrap-owner-address"' : 'protx_generate_collateral_key'}</code>
+    </div>
+    {descriptorAddress && <p><strong>Verified collateral address</strong><code>{descriptorAddress}</code></p>}
+  </div>;
   const managementField = (name, labelText, options = {}) => <label key={name}>{labelText}<input value={managementFields[name] || ''} onChange={(event) => managementChange(name, event.target.value)} disabled={!!busy} {...options} /></label>;
   return <>
     <PageMeta title="Sentry Node management" description="Manage your on-chain Sentry Node registration with local signing in Pali." />
@@ -405,6 +494,32 @@ export default function SentryManagement({ service = sentryService }) {
       </div>}
       {notice && <p role="status" className="auth-alert">{notice}</p>}
       <p role="status" aria-live="polite">{busy}</p>
+      {mobileAvailable && <section className="auth-card sentry-wallet">
+        <h2>Choose a Pali wallet</h2>
+        <div className="sentry-actions">
+          <button type="button" className="button button--ghost" aria-pressed={transport === 'extension'}
+            disabled={!!busy} onClick={() => chooseTransport('extension')}>Pali extension</button>
+          <button type="button" className="button button--ghost" aria-pressed={transport === 'mobile'}
+            disabled={!!busy} onClick={() => chooseTransport('mobile')}>Pali mobile</button>
+        </div>
+        {transport === 'mobile' && <div>
+          <p>Use WalletConnect to review registration and fee approvals in Pali mobile. Keep the dashboard on a separate device and Pali open during the approvals; locking Pali between steps can require a new review.</p>
+          {mobileState.connected ? <div className="sentry-actions">
+            <a className="button button--ghost" href="pali://">Open Pali app</a>
+            <button type="button" className="button button--ghost" disabled={!!busy} onClick={() => mobile.disconnect()}>Disconnect mobile wallet</button>
+          </div> : <button type="button" className="button button--ghost"
+            disabled={!!busy || !capabilities}
+            onClick={() => perform('Waiting for Pali mobile', (assertCurrent) => connectForReview(assertCurrent))}>Connect Pali mobile</button>}
+          {mobileState.pairing && <div className="sentry-pairing">
+            <p>Scan in Pali on your phone. Never share this pairing code.</p>
+            <QRCodeSVG value={mobileState.pairing} title="Pali mobile pairing QR" size={192} marginSize={4} />
+            <div className="sentry-actions">
+              <a className="button button--primary" href={`pali://wc?uri=${encodeURIComponent(mobileState.pairing)}`}>Open pairing in Pali</a>
+              <button type="button" className="button button--ghost" onClick={() => mobile.disconnect()}>Cancel pairing</button>
+            </div>
+          </div>}
+        </div>}
+      </section>}
       <div className="auth-card">
         <h2>Network and protocol</h2>
         <p>{capabilities ? `${capabilities.network} · ${capabilities.chain.era === 'pq-v4' ? 'Post-quantum' : 'Legacy BLS'}` : loadErrors.capabilities ? 'Network and protocol unavailable' : 'Checking configured network…'}</p>
@@ -416,7 +531,7 @@ export default function SentryManagement({ service = sentryService }) {
         <p>Self-hosted nodes use the same on-chain identity as hosted nodes. Changing a hosting provider does not change ownership. NodeHub provisioning is optional and is not enabled here.</p>
         </details>
       </div>
-      <details className="auth-card"><summary><h2>Registration and authority management</h2></summary>
+      <details className="auth-card" open={showSetup || undefined}><summary><h2>Registration and authority management</h2></summary>
         <p>Node ownership, collateral and operator authority are separate roles. Every required role must approve in Pali before the fee transaction is signed.</p>
         {!capabilities ? <p>Protocol-specific fields are unavailable until the configured network has been verified.</p> : <form onSubmit={prepareManagement}>
           <label>Operation<select value={managementOperation} onChange={(event) => { invalidateIntent(); setManagementOperation(event.target.value); setManagementFields({}); }} disabled={!!busy}>
@@ -430,22 +545,25 @@ export default function SentryManagement({ service = sentryService }) {
               <option value="shrincs-sha256">SHRINCS SHA-256</option><option value="slh-shake-128s">SLH-DSA SHAKE-128s</option>
             </select></label>}
           {managementOperation === 'register' && <>
-            {(canFundCollateral || canRegisterBound) && <label>Collateral source<select value={managementFields.collateralMode || 'existing'} onChange={event => managementChange('collateralMode', event.target.value)} disabled={!!busy}>
-              <option value="existing">Existing ECDSA collateral output</option>
-              {canFundCollateral && <option value="funded">Fund a new P2MR collateral output</option>}
-              {canRegisterBound && <option value="bound">Register pre-funded owner-bound P2MR collateral</option>}
-              {canFundCollateral && capabilities.selectedFundingRegistration && <option value="selected">Spend a selected P2MR payment into new collateral</option>}
-            </select></label>}
-            {fundedRegistration && managementField('collateralAddress', 'New collateral P2MR address', {required:true})}
+            {collateralMode === 'funded' && <section className="sentry-descriptor">
+              <h3>Fund &amp; Register</h3>
+              <p>Use your connected Pali payment account to fund and register the node in one transaction. No separate deposit is needed. Each node has its own cold address.</p>
+            </section>}
+            {(canFundCollateral || canRegisterBound) && <details className="sentry-advanced">
+              <summary>Advanced collateral options</summary>
+              <label>Collateral source<select value={collateralMode} onChange={event => managementChange('collateralMode', event.target.value)} disabled={!!busy}>
+                {canFundCollateral && <option value="funded">Fund &amp; Register</option>}
+                {canRegisterBound && <option value="bound">Register pre-funded owner-bound collateral</option>}
+                {canFundCollateral && capabilities.selectedFundingRegistration && <option value="selected">Use a specific P2MR payment output</option>}
+                <option value="existing">Use existing legacy ECDSA collateral</option>
+              </select></label>
+            </details>}
+            {(fundedRegistration || boundRegistration) && collateralField()}
             {(!fundedRegistration || selectedFunding) && <>
               {managementField('collateralTxid', 'Collateral transaction ID', { required: true, maxLength: 64 })}
               {managementField('collateralVout', 'Collateral output index', { required: true, type: 'number', min: 0, max: 4294967295, step: 1 })}
             </>}
-            {(fundedRegistration || boundRegistration) && managementField('collateralKeyCommitment', 'Public cold key commitment', { required:true, maxLength:64 })}
-            {boundRegistration && <>
-              {managementField('bootstrapOwnerRoot', 'Bootstrap owner root from the collateral descriptor', { required:true, maxLength:64 })}
-              <p>The collateral keeps its outpoint and age. Pali uses the bootstrap owner to register a fresh live owner.</p>
-            </>}
+            {boundRegistration && <p>The collateral keeps its outpoint and age. Pali uses the bootstrap owner to register a fresh live owner.</p>}
             {selectedFunding && <p>Select the P2MR payment account in Pali. Registration spends this output into new collateral. Collateral age starts at registration.</p>}
             {managementField('service', 'Public service IP and port', { required: true })}
             {!boundRegistration && managementField('ownerAddress', pq ? 'Owner P2MR address' : 'Owner address (separate from collateral)', { required: true })}
@@ -453,11 +571,7 @@ export default function SentryManagement({ service = sentryService }) {
             {managementField('operatorRewardBasisPoints', 'Operator reward (basis points, 100 = 1%)', { type: 'number', min: 0, max: 10000, step: 1 })}
           </>}
           {canRollCollateral && <label><input type="checkbox" checked={rollover} onChange={event => managementChange('rollover',event.target.checked)} disabled={!!busy}/>Move the existing collateral to P2MR and retain node seniority</label>}
-          {rollover && <>
-            {managementField('collateralAddress','Replacement collateral P2MR address',{required:true})}
-            {managementField('collateralKeyCommitment','Public collateral key commitment',{required:true,maxLength:64})}
-            <p>Enter the address and key commitment from the replacement collateral custodian.</p>
-          </>}
+          {rollover && collateralField()}
           {(managementOperation === 'register' || managementOperation === 'updateRegistrar') && <>
             {!firstOwnerEnrollment && managementField('payoutAddress', managementOperation === 'register' ? 'Payout address' : 'New payout address (leave blank to keep)', { required: managementOperation === 'register' })}
             {!pq && !firstOwnerEnrollment && managementField('operatorPublicKey', managementOperation === 'register' ? 'Operator BLS public key' : 'New operator BLS public key (leave blank to keep)', { required: managementOperation === 'register', maxLength: 96 })}

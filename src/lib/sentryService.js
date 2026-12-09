@@ -77,7 +77,7 @@ export function createSentryService(client = apiClient, walletRequest = paliRequ
           Array.isArray(walletCaps.schemes) && walletCaps.schemes.includes(SHRINCS_OWNER_SCHEME) && privatePaymentsActive(capabilities)) {
         if (!fundingOutpoint || !HASH.test(fundingOutpoint.txid) || !Number.isSafeInteger(fundingOutpoint.vout) ||
             fundingOutpoint.vout < 0 || fundingOutpoint.vout > 0xffffffff)
-          throw new Error('Select one confirmed funding output for this native HD fee account.');
+          throw new Error('Select one confirmed funding output for this native HD fee account under Advanced collateral options → Use a specific P2MR payment output.');
         const account = await walletRequest('sys_getAccount');
         const receive = account?.address;
         if (!Array.isArray(accounts) || accounts.length !== 1 || accounts[0] !== receive) throw new Error(unsupported);

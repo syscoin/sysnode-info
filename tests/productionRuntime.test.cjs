@@ -9,7 +9,7 @@ const { createRequire } = require('node:module');
 const test = require('node:test');
 const vm = require('node:vm');
 
-test('the actual production server keeps static routes, same-origin CSP and untrusted forwarding headers', async () => {
+for (const projectId of [null, 'bad.example', 'ab'.repeat(16)]) test(`production runtime only enables validated WalletConnect configuration (${projectId === null ? 'off' : projectId.length})`, async () => {
   const root = path.resolve(__dirname, '..');
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'sysnode-static-runtime-'));
   fs.mkdirSync(path.join(fixture, 'build'));
@@ -34,7 +34,7 @@ test('the actual production server keeps static routes, same-origin CSP and untr
     vm.runInNewContext(fs.readFileSync(path.join(root, 'server.js'), 'utf8'), {
       require: (name) => name === 'express' ? express : actualRequire(name),
       __dirname: fixture,
-      process: { env: { PORT: '0' } },
+      process: { env: { PORT: '0', ...(projectId && { SYSNODE_WALLET_CONNECT_PROJECT_ID: projectId }) } },
       console: { log() {} },
     }, { filename: 'server.js' });
     await once(server, 'listening');
@@ -45,7 +45,16 @@ test('the actual production server keeps static routes, same-origin CSP and untr
     });
     assert.equal(response.status, 200);
     assert.match(await response.text(), /Static runtime fixture/);
-    assert.match(response.headers.get('content-security-policy'), /connect-src 'self'(;|$)/);
+    const csp = response.headers.get('content-security-policy');
+    const enabled = projectId?.length === 32;
+    if (enabled) {
+      assert.match(csp, /connect-src 'self' wss:\/\/relay\.walletconnect\.org https:\/\/relay\.walletconnect\.org/);
+      assert.match(csp, /frame-src https:\/\/verify\.walletconnect\.org https:\/\/verify\.walletconnect\.com/);
+      assert.doesNotMatch(csp, /connect-src[^;]*\*/);
+    } else assert.match(csp, /connect-src 'self'(;|$)/);
+    const config = await fetch(`${origin}/sentry-wallet-config.json`);
+    assert.equal(config.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await config.json(), { walletConnectProjectId: enabled ? projectId : null });
     assert.equal(response.headers.get('x-frame-options'), 'DENY');
     assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(response.headers.get('x-powered-by'), null);

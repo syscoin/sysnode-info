@@ -29,3 +29,11 @@
 .node-import .node-import__selection { display: flex; align-items: flex-start; gap: 10px; font-weight: 500; }
 .node-import .node-import__selection input { width: 20px; min-width: 20px; height: 20px; min-height: 20px; margin-top: 2px; }
 @media (max-width: 480px) { .sentry-actions .button { width: 100%; } .sentry-management .auth-card { padding: 20px 16px; } }
+.sentry-descriptor { display: grid; gap: 8px; min-width: 0; }
+.sentry-descriptor h3, .sentry-descriptor p { margin: 0; }
+.sentry-descriptor textarea { box-sizing: border-box; width: 100%; padding: 12px; resize: vertical; border: 1px solid #a0a5ae; border-radius: 8px; font: inherit; color: #14202e; background: #fff; }
+.sentry-descriptor textarea:focus-visible { outline: 3px solid #2463cf; outline-offset: 2px; }
+.sentry-advanced { min-width: 0; }
+.sentry-wallet [aria-pressed="true"] { border-color: #2463cf; outline: 2px solid #2463cf; }
+.sentry-pairing { display: grid; gap: 12px; min-width: 0; margin-top: 16px; }
+.sentry-pairing svg { max-width: 100%; height: auto; }
