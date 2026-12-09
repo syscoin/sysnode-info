@@ -219,7 +219,9 @@ test('changing a revocation reason removes the previous approval at 320px', asyn
   const fixture = await fixtures(page);
   await page.goto('/nodes');
   await page.getByRole('button', { name: /My Sentry node/ }).click();
-  await page.getByText('Registration and authority management', { exact: true }).click();
+  await page.getByText('Set up or manage a Sentry', { exact: true }).click();
+  await expect(page.getByLabel('Operation', { exact: true })).toBeHidden();
+  await page.getByText('Advanced registration and node actions', { exact: true }).click();
   await page.getByRole('combobox', { name: 'Operation', exact: true }).selectOption('revoke');
   await page.getByRole('combobox', { name: 'Revocation reason' }).selectOption('1');
   await page.getByRole('button', { name: 'Prepare operation' }).click();
@@ -250,7 +252,7 @@ test('partial loading and retry retain usable resources without exposing a guess
   await page.goto('/nodes');
   await page.addStyleTag({ content: 'html, body { scroll-behavior: auto !important; }' });
   await expect(page.getByRole('button', { name: /My Sentry node/ })).toBeVisible();
-  await page.getByText('Registration and authority management', { exact: true }).click();
+  await page.getByText('Set up or manage a Sentry', { exact: true }).click();
   await expect(page.getByLabel('Operator BLS public key')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Import nodes' })).toBeDisabled();
   await expect(page.getByRole('alert')).toContainText('Could not load operation history');
@@ -298,6 +300,16 @@ test('Pali setup link opens Fund & Register with one public cold descriptor at 3
   await page.goto('/nodes?setup=register');
   await expect(page.getByRole('heading', { name: 'Fund & Register' })).toBeVisible();
   await expect(page.getByLabel('Collateral source')).toBeHidden();
+  await expect(page.getByLabel('Operation', { exact: true })).toBeHidden();
+  await expect(page.getByLabel('Operator reward', { exact: false })).toBeHidden();
+  await expect(page.getByLabel('Fee rate', { exact: false })).toBeHidden();
+  await page.getByText('Advanced registration and node actions', { exact: true }).click();
+  await expect(page.getByLabel('Collateral source')).toHaveValue('funded');
+  await page.getByLabel('Collateral source').selectOption('existing');
+  await expect(page.getByLabel('Collateral transaction ID')).toBeVisible();
+  await page.getByLabel('Collateral source').selectOption('funded');
+  await expect(page.getByLabel('Collateral transaction ID')).toBeHidden();
+  await page.getByText('Advanced registration and node actions', { exact: true }).click();
   await page.getByLabel('Public cold-wallet descriptor').fill(JSON.stringify({ key_commitment: key, address }));
   await expect(page.getByText('Verified collateral address')).toBeVisible();
   await page.getByLabel('Public service IP and port').fill('1.2.3.4:18369');
@@ -308,6 +320,7 @@ test('Pali setup link opens Fund & Register with one public cold descriptor at 3
   await expect(page.getByRole('button', { name: 'Review and sign in Pali' })).toBeVisible();
   expect(fixture.preparations()).toHaveLength(1);
   const [request] = fixture.preparations();
+  await expect(page.getByText('Network fee (satoshis)', { exact: true })).toBeVisible();
   expect(request.changes.collateralAddress).toBe(address);
   expect(request.changes.collateralKeyCommitment).toBe(key);
   expect(request).not.toHaveProperty('collateralDescriptor');

@@ -262,7 +262,7 @@ test('external collateral registration obtains the collateral approval before fe
   service.signOperation.mockResolvedValueOnce({ complete: true, transactionHex: 'fully-authorized' });
   render(<MemoryRouter><SentryManagement service={service} /></MemoryRouter>);
   await screen.findByRole('button', { name: /My test node/ });
-  fireEvent.click(screen.getByText('Registration and authority management'));
+  fireEvent.click(screen.getByText('Set up or manage a Sentry'));
   for (const [labelText, value] of [['Collateral transaction ID', HASH], ['Collateral output index', '0'], ['Public service IP and port', '1.2.3.4:18369'], ['Owner address (separate from collateral)', 'owner-address'], ['Voting address (separate from collateral)', 'voting-address'], ['Payout address', 'payout-address'], ['Operator BLS public key', 'f'.repeat(96)]]) {
     fireEvent.change(screen.getByLabelText(labelText), { target: { value } });
   }
@@ -280,7 +280,8 @@ async function editRevocation(service) {
   render(<MemoryRouter><SentryManagement service={service} /></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button', { name: /My test node/ }));
   await screen.findByRole('heading', { name: 'My test node' });
-  fireEvent.click(screen.getByText('Registration and authority management'));
+  fireEvent.click(screen.getByText('Set up or manage a Sentry'));
+  fireEvent.click(await screen.findByText('Advanced registration and node actions'));
   fireEvent.change(screen.getByLabelText('Operation'), { target: { value: 'revoke' } });
   fireEvent.change(screen.getByLabelText('Revocation reason'), { target: { value: '1' } });
 }
@@ -355,7 +356,7 @@ test('slow capabilities never expose a legacy form and do not delay other resour
   let resolveCapabilities;
   service.capabilities.mockImplementation(() => new Promise((resolve) => { resolveCapabilities = resolve; }));
   render(<MemoryRouter><SentryManagement service={service} /></MemoryRouter>);
-  fireEvent.click(screen.getByText('Registration and authority management'));
+  fireEvent.click(screen.getByText('Set up or manage a Sentry'));
   expect(screen.queryByLabelText('Operator BLS public key')).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Import nodes' })).toBeDisabled();
   expect(await screen.findByRole('button', { name: /My test node/ })).toBeEnabled();
@@ -373,7 +374,7 @@ test.each([
   const service = makeService();
   service.capabilities.mockResolvedValueOnce(caps);
   render(<MemoryRouter><SentryManagement service={service} /></MemoryRouter>);
-  fireEvent.click(screen.getByText('Registration and authority management'));
+  fireEvent.click(screen.getByText('Set up or manage a Sentry'));
   expect(await screen.findByRole('alert')).toHaveTextContent('valid supported protocol');
   expect(screen.queryByLabelText('Operator BLS public key')).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Prepare operation' })).not.toBeInTheDocument();
@@ -390,7 +391,7 @@ test('retry clears protocol-specific draft fields and ignores an obsolete capabi
   service.capabilities.mockResolvedValue({ version: 1, network: 'testnet', chain: { ...current.chain, era: 'pq-v4' }, operations: ['register'] });
   service.operations.mockRejectedValueOnce(new Error('Retry this history read'));
   render(<MemoryRouter><SentryManagement service={service} /></MemoryRouter>);
-  fireEvent.click(screen.getByText('Registration and authority management'));
+  fireEvent.click(screen.getByText('Set up or manage a Sentry'));
   expect(await screen.findByRole('alert')).toHaveTextContent('Retry this history read');
   fireEvent.click(screen.getByRole('button', { name: 'Retry loading' }));
   expect(await screen.findByLabelText('Owner P2MR address')).toHaveValue('');
@@ -405,7 +406,7 @@ test('a capabilities retry never carries a legacy operator field into a PQ regis
   service.capabilities.mockResolvedValue({ version: 1, network: 'testnet', chain: current.chain, operations: ['register'] });
   service.operations.mockRejectedValueOnce(new Error('Retry this history read'));
   render(<MemoryRouter><SentryManagement service={service} /></MemoryRouter>);
-  fireEvent.click(screen.getByText('Registration and authority management'));
+  fireEvent.click(screen.getByText('Set up or manage a Sentry'));
   fireEvent.change(await screen.findByLabelText('Operator BLS public key'), { target: { value: 'b'.repeat(96) } });
   service.capabilities.mockResolvedValue({ version: 1, network: 'testnet', chain: { ...current.chain, era: 'pq-v4' }, operations: ['register'] });
   fireEvent.click(await screen.findByRole('button', { name: 'Retry loading' }));
@@ -508,7 +509,7 @@ test('funded PQ registration uses the supplied collateral address and rechecks w
   const descriptor = coldDescriptor(chain, 'A3'.repeat(32));
   service.prepare.mockResolvedValue({id:'reg',network:'testnet',prepared:{request:{operation:'register',version:1,chain,transactionHex:'tx'},review:{fields:{collateralAddress:descriptor.address},feeSatoshis:'10',authorizations:[]}}});
   render(<MemoryRouter><SentryManagement service={service}/></MemoryRouter>);
-  fireEvent.click(screen.getByText('Registration and authority management'));
+  fireEvent.click(screen.getByText('Set up or manage a Sentry'));
   expect(await screen.findByRole('heading', { name: 'Fund & Register' })).toBeInTheDocument();
   expect(screen.queryByLabelText('Collateral transaction ID')).not.toBeInTheDocument();
   for (const [label,value] of [['Public cold-wallet descriptor',JSON.stringify(descriptor)],['Public service IP and port','1.2.3.4:18369'],['Owner P2MR address','owner'],['Voting P2MR address','voter'],['Payout address','payee']]) fireEvent.change(screen.getByLabelText(label),{target:{value}});
@@ -532,7 +533,8 @@ test.each([['bound', false], ['selected', false], ['bound', true], ['selected', 
   service.capabilities.mockResolvedValue({ version: 1, network: shrincs ? 'regtest' : 'testnet', chain, operations: ['register'], ...capabilities });
   service.walletCapabilities.mockResolvedValue({ operations: ['register'], feeSigning: FEE_SIGNING, ...capabilities });
   render(<MemoryRouter><SentryManagement service={service}/></MemoryRouter>);
-  fireEvent.click(screen.getByText('Registration and authority management'));
+  fireEvent.click(screen.getByText('Set up or manage a Sentry'));
+  fireEvent.click(await screen.findByText('Advanced registration and node actions'));
   fireEvent.change(await screen.findByLabelText('Collateral source'), { target: { value: mode } });
   if (shrincs) fireEvent.change(screen.getByLabelText('Owner signature scheme'), { target: { value: 'shrincs-sha256' } });
   else expect(screen.queryByLabelText('Owner signature scheme')).not.toBeInTheDocument();
@@ -576,7 +578,8 @@ test('P2WPKH collateral rollover preserves the selected node and sends the repla
   render(<MemoryRouter><SentryManagement service={service}/></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button',{name:/My test node/}));
   await screen.findByRole('button',{name:'Link node to Pali'});
-  fireEvent.click(screen.getByText('Registration and authority management'));
+  fireEvent.click(screen.getByText('Set up or manage a Sentry'));
+  fireEvent.click(await screen.findByText('Advanced registration and node actions'));
   fireEvent.change(screen.getByLabelText('Operation'),{target:{value:'updateRegistrar'}});
   fireEvent.click(await screen.findByLabelText(/retain node seniority/));
   const descriptor = coldDescriptor(current.chain, '12'.repeat(32));
@@ -596,8 +599,9 @@ test('an unmigrated node can enroll its first P2MR owner while service, operator
   fireEvent.click(await screen.findByRole('button', { name: /My test node/ }));
   await screen.findByRole('button', { name: 'Link node to Pali' });
   expect(screen.queryByRole('button', { name: 'Prepare update' })).toBeNull();
-  fireEvent.click(screen.getByText('Registration and authority management'));
+  fireEvent.click(screen.getByText('Set up or manage a Sentry'));
   expect(screen.getByRole('option', { name: 'Enroll or recover a PQ operator' })).toBeDisabled();
+  fireEvent.click(await screen.findByText('Advanced registration and node actions'));
   fireEvent.change(screen.getByLabelText('Operation'), { target: { value: 'updateRegistrar' } });
   expect(screen.queryByLabelText(/New payout address/)).toBeNull();
   expect(screen.queryByLabelText(/First voting P2MR address/)).toBeNull();
@@ -617,7 +621,8 @@ test('an enrolled owner binds an operator installation before the new operator a
   render(<MemoryRouter><SentryManagement service={service}/></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button',{name:/My test node/}));
   await screen.findByRole('button',{name:'Link node to Pali'});
-  fireEvent.click(screen.getByText('Registration and authority management'));
+  fireEvent.click(screen.getByText('Set up or manage a Sentry'));
+  fireEvent.click(await screen.findByText('Advanced registration and node actions'));
   fireEvent.change(screen.getByLabelText('Operation'),{target:{value:'registerOperator'}});
   fireEvent.change(screen.getByLabelText('New PQ operator public key'),{target:{value:'21'.repeat(32)}});
   fireEvent.change(screen.getByLabelText('New global key version'),{target:{value:'1'}});
