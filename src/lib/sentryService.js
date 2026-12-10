@@ -1,6 +1,7 @@
 import { sentryP2MRRootFromAddress } from '@sidhujag/sysweb3-sentry';
 import { apiClient } from './apiClient';
 import { paliRequest } from './paliProvider';
+import { sentryNetworkScope } from './sentryNetworks';
 
 const BASE = '/api/sentry/v1';
 const HASH = /^[0-9a-f]{64}$/;
@@ -8,10 +9,11 @@ export const SHRINCS_OWNER_SCHEME = 'shrincs-sha256';
 const SHRINCS_OWNER = 0xc6;
 const SLH_OWNER = 0xc2;
 
-const REGTEST_GENESIS = '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194';
-const privatePaymentsActive = caps => caps?.network === 'regtest' && caps.chain?.genesisHash === REGTEST_GENESIS && caps.shrincsPaymentActive === true;
+// The backend only sets shrincsPaymentActive after verifying Core/Blockbook
+// genesis, tip, next-block preparation and the exact SHRINCS payment suite.
+const activeShrincsNetwork = caps => caps?.shrincsPaymentActive === true ? sentryNetworkScope(caps) : null;
 export function supportsShrincsOwner(caps) {
-  return privatePaymentsActive(caps) && caps.allowShrincsOwner === true && Array.isArray(caps.schemes) && caps.schemes.includes(SHRINCS_OWNER_SCHEME);
+  return !!activeShrincsNetwork(caps) && caps.allowShrincsOwner === true && Array.isArray(caps.schemes) && caps.schemes.includes(SHRINCS_OWNER_SCHEME);
 }
 
 export function ownerSuiteChanges({ operation, selection, incumbent, address, allowRegistration, capabilities, walletCaps }) {
@@ -73,17 +75,18 @@ export function createSentryService(client = apiClient, walletRequest = paliRequ
       const accounts = await walletRequest('sys_requestAccounts');
       const xpub = await walletRequest('sys_getPublicKey');
       const unsupported = 'Pali did not grant a funding key for this account. Choose a supported fee account.';
+      const nativeNetwork = activeShrincsNetwork(capabilities);
       if (xpub === null && walletCaps?.nativeFunding === 'p2mr-address-v1' &&
-          Array.isArray(walletCaps.schemes) && walletCaps.schemes.includes(SHRINCS_OWNER_SCHEME) && privatePaymentsActive(capabilities)) {
+          Array.isArray(walletCaps.schemes) && walletCaps.schemes.includes(SHRINCS_OWNER_SCHEME) && nativeNetwork) {
         if (!fundingOutpoint || !HASH.test(fundingOutpoint.txid) || !Number.isSafeInteger(fundingOutpoint.vout) ||
             fundingOutpoint.vout < 0 || fundingOutpoint.vout > 0xffffffff)
           throw new Error('Select one confirmed funding output for this native HD fee account under Advanced collateral options → Use a specific P2MR payment output.');
         const account = await walletRequest('sys_getAccount');
         const receive = account?.address;
         if (!Array.isArray(accounts) || accounts.length !== 1 || accounts[0] !== receive) throw new Error(unsupported);
-        sentryP2MRRootFromAddress(receive, 'bcrt');
+        sentryP2MRRootFromAddress(receive, nativeNetwork.hrp);
         const changeAddress = await walletRequest('sys_getChangeAddress');
-        sentryP2MRRootFromAddress(changeAddress, 'bcrt');
+        sentryP2MRRootFromAddress(changeAddress, nativeNetwork.hrp);
         if (changeAddress === receive) throw new Error('Pali must reserve a distinct native change address.');
         return { xpub: receive, changeAddress, fundingProfile: 'p2mr-hd-v1' };
       }
