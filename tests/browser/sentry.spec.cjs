@@ -3,12 +3,15 @@ const { test, expect } = require('@playwright/test');
 // contracts. Crypto/serialization are tested separately against the real SDK.
 const HASH = 'a'.repeat(64);
 const ADDRESS = `0x${'12'.repeat(20)}`;
-async function fixtures(page, { nativeAccount = false, nativeActive = false, unknown = false, recovery = false, timeout = false, funded = false, expiredFeeGrant = false, initialConnection = false, feeSigning = 'same-origin-authorized-psbt-v1' } = {}) {
+const TESTNET_GENESIS = '0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222';
+async function fixtures(page, { nativeAccount = false, nativeActive = false, nativeTestnet = null, unknown = false, recovery = false, timeout = false, funded = false, expiredFeeGrant = false, initialConnection = false, mismatchedPrepared = false, feeSigning = 'same-origin-authorized-psbt-v1' } = {}) {
   let submitted = 0;
   let operations = [];
   const preparations = [];
   const nativeGenesis = '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194';
-  await page.addInitScript(({ nativeAccount, feeSigning, expiredFeeGrant, initialConnection, funded }) => {
+  const network = nativeAccount && !nativeTestnet ? 'regtest' : 'testnet';
+  const chain = { genesisHash: network === 'regtest' ? nativeGenesis : TESTNET_GENESIS, era: funded ? 'pq-v4' : 'legacy-v3' };
+  await page.addInitScript(({ nativeAccount, nativeTestnet, feeSigning, expiredFeeGrant, initialConnection, funded }) => {
     window.__walletCalls = [];
     let feeAttempts = 0;
     const handlers = {};
@@ -23,11 +26,12 @@ async function fixtures(page, { nativeAccount = false, nativeActive = false, unk
             handlers.accountsChanged?.(['tsys-test-fixture']);
             setTimeout(() => handlers.accountsChanged?.(['tsys-test-fixture']), 50);
           }
-          return [nativeAccount ? 'bcrt1z-native-receive' : 'tsys-test-fixture'];
+          return [nativeTestnet?.receive || (nativeAccount ? 'bcrt1z-native-receive' : 'tsys-test-fixture')];
         }
         if (method === 'sys_getPublicKey') return nativeAccount ? null : 'vpub-test-fixture';
-        if (method === 'sys_getChangeAddress') return 'tsys-change-fixture';
-        if (method === 'sys_getSentryCapabilities') return { operations: ['updateService', 'revoke', ...(funded ? ['register'] : [])], feeSigning, fundedRegistration: funded };
+        if (method === 'sys_getAccount') return { address: nativeTestnet?.receive };
+        if (method === 'sys_getChangeAddress') return nativeTestnet?.change || 'tsys-change-fixture';
+        if (method === 'sys_getSentryCapabilities') return { operations: ['updateService', 'revoke', ...(funded ? ['register'] : [])], feeSigning, fundedRegistration: funded, ...(nativeTestnet && { nativeFunding: 'p2mr-address-v1', selectedFundingRegistration: true, schemes: ['shrincs-sha256'] }) };
         if (method === 'sys_signSentryOperation') return { transactionHex: 'operator-authorized' };
         if (method === 'sys_sign') {
           if (expiredFeeGrant && feeAttempts++ === 0) throw new Error('SENTRY_FEE_AUTHORIZATION_REQUIRED: expired or missing');
@@ -37,31 +41,32 @@ async function fixtures(page, { nativeAccount = false, nativeActive = false, unk
         throw new Error(`Unexpected method ${method}`);
       },
     };
-  }, { nativeAccount, feeSigning, expiredFeeGrant, initialConnection, funded });
+  }, { nativeAccount, nativeTestnet, feeSigning, expiredFeeGrant, initialConnection, funded });
   await page.route('**/auth/me', (route) => route.fulfill({ json: { user: { id: 1, email: 'fixture@example.test', emailVerified: true, saltV: 'a'.repeat(32) } } }));
   await page.route('**/vault', (route) => route.fulfill({ status: 404, json: { error: 'not_found' } }));
   await page.route('**/api/sentry/v1/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     const method = route.request().method();
-    if (path.endsWith('/capabilities')) return route.fulfill({ json: { version: 1, network: nativeAccount ? 'regtest' : 'testnet', chain: { genesisHash: nativeAccount ? nativeGenesis : '12'.repeat(32), era: funded ? 'pq-v4' : 'legacy-v3' }, shrincsPaymentActive: nativeActive, operations: ['updateService', 'revoke', ...(funded ? ['register'] : [])], fundedRegistration: funded } });
-    if (path.endsWith('/nodes')) return route.fulfill({ json: [{ network: nativeAccount ? 'regtest' : 'testnet', proTxHash: HASH, label: 'My Sentry node' }] });
-    if (path.endsWith('/context')) return route.fulfill({ json: { chain: { genesisHash: '12'.repeat(32), era: 'legacy-v3' }, node: { proTxHash: HASH, operatorPublicKey: 'b'.repeat(96), service: recovery ? '[::]:0' : '1.2.3.4:18369', nevmAddress: '', poseBanHeight: recovery ? 10 : -1 } } });
+    if (path.endsWith('/capabilities')) return route.fulfill({ json: { version: 1, network, chain, shrincsPaymentActive: nativeActive, operations: ['updateService', 'revoke', ...(funded ? ['register'] : [])], fundedRegistration: funded, selectedFundingRegistration: !!nativeTestnet } });
+    if (path.endsWith('/nodes')) return route.fulfill({ json: [{ network, proTxHash: HASH, label: 'My Sentry node' }] });
+    if (path.endsWith('/context')) return route.fulfill({ json: { chain, node: { proTxHash: HASH, operatorPublicKey: 'b'.repeat(96), service: recovery ? '[::]:0' : '1.2.3.4:18369', nevmAddress: '', poseBanHeight: recovery ? 10 : -1 } } });
     if (path.endsWith('/operations') && method === 'GET') return route.fulfill({ json: operations });
     if (path.endsWith('/operations') && method === 'POST') {
       const body = route.request().postDataJSON();
       preparations.push(body);
+      const requestChain = mismatchedPrepared ? { ...chain, genesisHash: nativeGenesis } : chain;
       if (body.operation === 'register') return route.fulfill({ json: { id: 'reg1', prepared: {
-        request: { version: 1, operation: 'register', transactionHex: 'unsigned' },
-        review: { fields: { collateralAddress: body.changes.collateralAddress }, feeSatoshis: '1000', authorizations: [] },
+        request: { version: 1, chain: requestChain, operation: 'register', transactionHex: 'unsigned' },
+        review: { fields: { collateralAddress: body.changes.collateralAddress, ...(body.fundingOutpoint && { selectedFundingOutpoint: `${body.fundingOutpoint.txid}:${body.fundingOutpoint.vout}` }) }, feeSatoshis: '1000', authorizations: [] },
       } } });
-      if (body.operation === 'revoke') return route.fulfill({ json: { id: 'revoke1', prepared: { request: { version: 1, operation: 'revoke', transactionHex: 'unsigned' }, review: { fields: { reason: body.changes.reason }, feeSatoshis: '1000' } } } });
+      if (body.operation === 'revoke') return route.fulfill({ json: { id: 'revoke1', prepared: { request: { version: 1, chain: requestChain, operation: 'revoke', transactionHex: 'unsigned' }, review: { fields: { reason: body.changes.reason }, feeSatoshis: '1000' } } } });
       expect(route.request().postDataJSON().changes).toEqual(recovery ? { service: '1.2.3.4:18369' } : { nevmAddress: ADDRESS });
-      return route.fulfill({ json: { id: 'op1', prepared: { request: { version: 1, operation: 'updateService', transactionHex: 'unsigned' }, review: { changes: recovery ? { service: { previous: '[::]:0', next: '1.2.3.4:18369' } } : { nevmAddress: { previous: '', next: ADDRESS } }, feeSatoshis: '1000' } } } });
+      return route.fulfill({ json: { id: 'op1', prepared: { request: { version: 1, chain: requestChain, operation: 'updateService', transactionHex: 'unsigned' }, review: { changes: recovery ? { service: { previous: '[::]:0', next: '1.2.3.4:18369' } } : { nevmAddress: { previous: '', next: ADDRESS } }, feeSatoshis: '1000' } } } });
     }
     if (path.endsWith('/op1/authorize')) return route.fulfill({ json: { psbt: { psbt: 'authorized' } } });
     if (path.endsWith('/op1/submit')) {
       submitted += 1;
-      operations = [{ id: 'op1', network: 'testnet', status: unknown ? 'submission_unknown' : 'submitted', txid: 'f'.repeat(64) }];
+      operations = [{ id: 'op1', network, status: unknown ? 'submission_unknown' : 'submitted', txid: 'f'.repeat(64) }];
       if (timeout) return route.abort('timedout');
       return route.fulfill({ json: operations[0] });
     }
@@ -171,7 +176,7 @@ test('service recovery is explicit and keeps NEVM unchanged at 320px', async ({ 
   await page.getByRole('combobox', { name: 'Service endpoint', exact: true }).selectOption('set');
   await page.getByLabel('Public IP and port', { exact: true }).fill('1.2.3.4:18369');
   await page.getByRole('button', { name: 'Prepare update' }).click();
-  await expect(page.getByRole('button', { name: 'Review and sign in Pali' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Review and sign in Pali' })).toBeEnabled();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.screenshot({ path: testInfo.outputPath('service-recovery-320.png'), fullPage: true });
   await page.getByRole('button', { name: 'Review and sign in Pali' }).click();
@@ -219,15 +224,17 @@ test('changing a revocation reason removes the previous approval at 320px', asyn
   const fixture = await fixtures(page);
   await page.goto('/nodes');
   await page.getByRole('button', { name: /My Sentry node/ }).click();
-  await page.getByText('Registration and authority management', { exact: true }).click();
+  await page.getByText('Set up or manage a Sentry', { exact: true }).click();
+  await expect(page.getByLabel('Operation', { exact: true })).toBeHidden();
+  await page.getByText('Advanced registration and node actions', { exact: true }).click();
   await page.getByRole('combobox', { name: 'Operation', exact: true }).selectOption('revoke');
   await page.getByRole('combobox', { name: 'Revocation reason' }).selectOption('1');
   await page.getByRole('button', { name: 'Prepare operation' }).click();
-  await expect(page.getByRole('button', { name: 'Review and sign in Pali' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Review and sign in Pali' })).toBeEnabled();
   await page.getByRole('combobox', { name: 'Revocation reason' }).selectOption('2');
   await expect(page.getByRole('button', { name: 'Review and sign in Pali' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Prepare operation' }).click();
-  await expect(page.getByRole('button', { name: 'Review and sign in Pali' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Review and sign in Pali' })).toBeEnabled();
   expect(fixture.preparations().map((request) => request.changes.reason)).toEqual([1, 2]);
   expect(fixture.submissions()).toBe(0);
   expect(await page.evaluate(() => window.__walletCalls.includes('sys_signSentryOperation'))).toBe(false);
@@ -241,7 +248,7 @@ test('partial loading and retry retain usable resources without exposing a guess
   const capabilitiesReady = new Promise((resolve) => { resolveCapabilities = resolve; });
   await page.route('**/api/sentry/v1/capabilities', async (route) => {
     await capabilitiesReady;
-    await route.fulfill({ json: { version: 1, network: 'testnet', chain: { genesisHash: '12'.repeat(32), era: 'pq-v4' }, operations: ['register'] } });
+    await route.fulfill({ json: { version: 1, network: 'testnet', chain: { genesisHash: TESTNET_GENESIS, era: 'pq-v4' }, operations: ['register'] } });
   });
   let historyFailed = true;
   await page.route('**/api/sentry/v1/operations', (route) => historyFailed
@@ -250,7 +257,7 @@ test('partial loading and retry retain usable resources without exposing a guess
   await page.goto('/nodes');
   await page.addStyleTag({ content: 'html, body { scroll-behavior: auto !important; }' });
   await expect(page.getByRole('button', { name: /My Sentry node/ })).toBeVisible();
-  await page.getByText('Registration and authority management', { exact: true }).click();
+  await page.getByText('Set up or manage a Sentry', { exact: true }).click();
   await expect(page.getByLabel('Operator BLS public key')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Import nodes' })).toBeDisabled();
   await expect(page.getByRole('alert')).toContainText('Could not load operation history');
@@ -292,12 +299,22 @@ for (const active of [true, false]) test('redacted native Pali fee account with 
 test('Pali setup link opens Fund & Register with one public cold descriptor at 320px', async ({ page }) => {
   const { sentryP2MRAddress, sentryCollateralRootFromCommitment } = await import('@sidhujag/sysweb3-sentry');
   const key = '21'.repeat(32);
-  const address = sentryP2MRAddress(sentryCollateralRootFromCommitment('12'.repeat(32), key), 'tsys');
+  const address = sentryP2MRAddress(sentryCollateralRootFromCommitment(TESTNET_GENESIS, key), 'tsys');
   const fixture = await fixtures(page, { funded: true });
   await page.setViewportSize({ width: 320, height: 800 });
   await page.goto('/nodes?setup=register');
   await expect(page.getByRole('heading', { name: 'Fund & Register' })).toBeVisible();
   await expect(page.getByLabel('Collateral source')).toBeHidden();
+  await expect(page.getByLabel('Operation', { exact: true })).toBeHidden();
+  await expect(page.getByLabel('Operator reward', { exact: false })).toBeHidden();
+  await expect(page.getByLabel('Fee rate', { exact: false })).toBeHidden();
+  await page.getByText('Advanced registration and node actions', { exact: true }).click();
+  await expect(page.getByLabel('Collateral source')).toHaveValue('funded');
+  await page.getByLabel('Collateral source').selectOption('existing');
+  await expect(page.getByLabel('Collateral transaction ID')).toBeVisible();
+  await page.getByLabel('Collateral source').selectOption('funded');
+  await expect(page.getByLabel('Collateral transaction ID')).toBeHidden();
+  await page.getByText('Advanced registration and node actions', { exact: true }).click();
   await page.getByLabel('Public cold-wallet descriptor').fill(JSON.stringify({ key_commitment: key, address }));
   await expect(page.getByText('Verified collateral address')).toBeVisible();
   await page.getByLabel('Public service IP and port').fill('1.2.3.4:18369');
@@ -305,12 +322,55 @@ test('Pali setup link opens Fund & Register with one public cold descriptor at 3
   await page.getByLabel('Voting P2MR address').fill('voter-fixture');
   await page.getByLabel('Payout address', { exact: true }).fill('payee-fixture');
   await page.getByRole('button', { name: 'Prepare operation' }).click();
-  await expect(page.getByRole('button', { name: 'Review and sign in Pali' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Review and sign in Pali' })).toBeEnabled();
   expect(fixture.preparations()).toHaveLength(1);
   const [request] = fixture.preparations();
+  await expect(page.getByText('Network fee (satoshis)', { exact: true })).toBeVisible();
   expect(request.changes.collateralAddress).toBe(address);
   expect(request.changes.collateralKeyCommitment).toBe(key);
   expect(request).not.toHaveProperty('collateralDescriptor');
   expect(request).not.toHaveProperty('collateralOutpoint');
+  expect(fixture.submissions()).toBe(0);
+});
+
+
+test('a prepared request on another genesis cannot reach wallet signing', async ({ page }) => {
+  const fixture = await fixtures(page, { mismatchedPrepared: true });
+  await page.goto('/nodes');
+  await page.getByRole('button', { name: /My Sentry node/ }).click();
+  await page.getByRole('combobox', { name: 'NEVM address', exact: true }).selectOption('set');
+  await page.getByLabel('New NEVM address').fill(ADDRESS);
+  await page.getByRole('button', { name: 'Prepare update' }).click();
+  await expect(page.getByRole('button', { name: 'Review and sign in Pali' })).toBeDisabled();
+  expect(fixture.preparations()).toHaveLength(1);
+  expect(fixture.submissions()).toBe(0);
+  expect(await page.evaluate(() => window.__walletCalls.some(method => ['sys_signSentryOperation', 'sys_sign'].includes(method)))).toBe(false);
+});
+
+
+test('verified public testnet can prepare a selected SHRINCS funding output', async ({ page }) => {
+  const { sentryP2MRAddress, sentryCollateralRootFromCommitment } = await import('@sidhujag/sysweb3-sentry');
+  const key = '91'.repeat(32);
+  const address = sentryP2MRAddress(sentryCollateralRootFromCommitment(TESTNET_GENESIS, key), 'tsys');
+  const receive = sentryP2MRAddress('42'.repeat(32), 'tsys');
+  const change = sentryP2MRAddress('53'.repeat(32), 'tsys');
+  const fixture = await fixtures(page, { funded: true, nativeAccount: true, nativeActive: true, nativeTestnet: { receive, change } });
+  await page.goto('/nodes?setup=register');
+  await page.getByText('Advanced registration and node actions', { exact: true }).click();
+  await page.getByLabel('Collateral source').selectOption('selected');
+  await page.getByLabel('Collateral transaction ID').fill(HASH);
+  await page.getByLabel('Collateral output index').fill('1');
+  await page.getByLabel('Public cold-wallet descriptor').fill(JSON.stringify({ key_commitment: key, address }));
+  await page.getByLabel('Public service IP and port').fill('1.2.3.4:18369');
+  await page.getByLabel('Owner P2MR address').fill('owner-fixture');
+  await page.getByLabel('Voting P2MR address').fill('voter-fixture');
+  await page.getByLabel('Payout address', { exact: true }).fill('payee-fixture');
+  await page.getByRole('button', { name: 'Prepare operation' }).click();
+  await expect(page.getByRole('button', { name: 'Review and sign in Pali' })).toBeEnabled();
+  expect(fixture.preparations()).toHaveLength(1);
+  expect(fixture.preparations()[0]).toMatchObject({
+    network: 'testnet', xpub: receive, changeAddress: change, fundingProfile: 'p2mr-hd-v1',
+    fundingOutpoint: { txid: HASH, vout: 1 },
+  });
   expect(fixture.submissions()).toBe(0);
 });

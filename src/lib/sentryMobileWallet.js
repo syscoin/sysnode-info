@@ -1,9 +1,6 @@
+import { sentryNetworkScope } from './sentryNetworks';
+
 // Sentry is native UTXO, not the EVM namespace used by the portal.
-const GENESIS = Object.freeze({
-  mainnet: '0000022642db0346b6e01c2a397471f4f12e65d4f4251ec96c1f85367a61a7ab',
-  testnet: '0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222',
-  regtest: '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194',
-});
 const METHODS = Object.freeze([
   'sys_requestAccounts', 'sys_getAccount', 'sys_getPublicKey', 'sys_getChangeAddress',
   'sys_getSentryCapabilities', 'sys_signSentryOperation', 'sys_sign', 'sys_linkSentryNode',
@@ -15,10 +12,10 @@ const REQUEST_MS = 5 * 60_000;
 const isProjectId = (value) => typeof value === 'string' && /^[\da-f]{32}$/i.test(value);
 
 export function sentryWalletConnectChain(scope) {
-  const network = scope?.network;
-  if (!Object.hasOwn(GENESIS, network) || scope?.chain?.genesisHash !== GENESIS[network])
+  const network = sentryNetworkScope(scope);
+  if (!network)
     throw new Error('Verify the Syscoin UTXO network before connecting Pali mobile.');
-  return `bip122:${GENESIS[network].slice(0, 32)}`;
+  return `bip122:${network.genesisHash.slice(0, 32)}`;
 }
 
 async function defaultClient(projectId) {

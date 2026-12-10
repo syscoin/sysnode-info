@@ -531,44 +531,38 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
           </div>}
         </div>}
       </section>}
-      <div className="auth-card">
-        <h2>Network and protocol</h2>
-        <p>{capabilities ? `${capabilities.network} · ${capabilities.chain.era === 'pq-v4' ? 'Post-quantum' : 'Legacy BLS'}` : loadErrors.capabilities ? 'Network and protocol unavailable' : 'Checking configured network…'}</p>
-        {loadingResources.length > 0 && <p role="status">Loading {loadingResources.map((resource) => BOOTSTRAP_LABELS[resource]).join(', ')}…</p>}
-        <label>Fee rate (satoshis per vbyte)<input type="number" min="1" max="1000" step="1" value={feeRate} disabled={!!busy || !capabilities} onChange={(event) => { invalidateIntent(); setFeeRate(event.target.value); }} /></label>
-        <p className="auth-card__hint">The exact total is shown before signing. Pali independently enforces your maximum fee; this page cannot raise it.</p>
-        <details><summary>Supported operations and hosting</summary>
-        <ul>{SENTRY_OPERATIONS.map((operation) => <li key={operation.id}>{operation.label} — {operation.role}: {capabilities?.operations?.includes(operation.id) ? 'Available' : 'Not supported by the connected protocol adapter'}</li>)}</ul>
-        <p>Self-hosted nodes use the same on-chain identity as hosted nodes. Changing a hosting provider does not change ownership. NodeHub provisioning is optional and is not enabled here.</p>
-        </details>
-      </div>
-      <details className="auth-card" open={showSetup || undefined}><summary><h2>Registration and authority management</h2></summary>
+      <details className="auth-card" open={showSetup || undefined}><summary><h2>Set up or manage a Sentry</h2></summary>
         <p>Node ownership, collateral and operator authority are separate roles. Every required role must approve in Pali before the fee transaction is signed.</p>
         {!capabilities ? <p>Protocol-specific fields are unavailable until the configured network has been verified.</p> : <form onSubmit={prepareManagement}>
-          <label>Operation<select value={managementOperation} onChange={(event) => { invalidateIntent(); setManagementOperation(event.target.value); setManagementFields({}); }} disabled={!!busy}>
-            <option value="register">Register a node</option><option value="updateRegistrar">{needsOwnerEnrollment ? 'Enroll the first P2MR owner' : 'Update owner-authorized registration'}</option><option value="registerOperator" disabled={needsOwnerEnrollment}>Enroll or recover a PQ operator</option><option value="rotateOperator" disabled={needsOwnerEnrollment}>Rotate an active PQ operator</option><option value="revoke" disabled={needsOwnerEnrollment}>Revoke operator</option>
-          </select></label>
-          {managementOperation !== 'register' && <p>{selected ? `Selected node: ${selected.label || selected.proTxHash}` : 'Select a node from your watch list first.'}</p>}
-          {supportsShrincsOwner(managementCaps) && ((managementOperation === 'register' && (fundedRegistration || boundRegistration)) ||
-            managementOperation === 'updateRegistrar' || (['registerOperator', 'rotateOperator'].includes(managementOperation) && context?.node?.pqOwnerRecord)) &&
-            <label>Owner signature scheme<select value={managementFields.ownerScheme || ''} onChange={event => managementChange('ownerScheme', event.target.value)} disabled={!!busy}>
-              <option value="">{managementOperation !== 'register' && context?.node?.pqOwnerRecord ? 'Keep the current scheme' : 'Default (SLH-DSA)'}</option>
-              <option value="shrincs-sha256">SHRINCS SHA-256</option><option value="slh-shake-128s">SLH-DSA SHAKE-128s</option>
-            </select></label>}
-          {managementOperation === 'register' && <>
-            {collateralMode === 'funded' && <section className="sentry-descriptor">
-              <h3>Fund &amp; Register</h3>
-              <p>Use your connected Pali payment account to fund and register the node in one transaction. No separate deposit is needed. Each node has its own cold address.</p>
-            </section>}
-            {(canFundCollateral || canRegisterBound) && <details className="sentry-advanced">
-              <summary>Advanced collateral options</summary>
+          {managementOperation === 'register' && collateralMode === 'funded' && <section className="sentry-descriptor">
+            <h3>Fund &amp; Register</h3>
+            <p>Use your connected Pali payment account to fund and register the node in one transaction. No separate deposit is needed. Each node has its own cold address.</p>
+            <p>Use the owner and voting addresses from Pali. After the registration confirms, link the node in Pali and enroll its operator to bring it online.</p>
+          </section>}
+          <details className="sentry-advanced">
+            <summary>Advanced registration and node actions</summary>
+            <label>Operation<select value={managementOperation} onChange={(event) => { invalidateIntent(); setManagementOperation(event.target.value); setManagementFields({}); }} disabled={!!busy}>
+              <option value="register">Register a node</option><option value="updateRegistrar">{needsOwnerEnrollment ? 'Enroll the first P2MR owner' : 'Update owner-authorized registration'}</option><option value="registerOperator" disabled={needsOwnerEnrollment}>Enroll or recover a PQ operator</option><option value="rotateOperator" disabled={needsOwnerEnrollment}>Rotate an active PQ operator</option><option value="revoke" disabled={needsOwnerEnrollment}>Revoke operator</option>
+            </select></label>
+            {managementOperation === 'register' && (canFundCollateral || canRegisterBound) && <div>
               <label>Collateral source<select value={collateralMode} onChange={event => managementChange('collateralMode', event.target.value)} disabled={!!busy}>
                 {canFundCollateral && <option value="funded">Fund &amp; Register</option>}
                 {canRegisterBound && <option value="bound">Register pre-funded owner-bound collateral</option>}
                 {canFundCollateral && capabilities.selectedFundingRegistration && <option value="selected">Use a specific P2MR payment output</option>}
                 <option value="existing">Use existing legacy ECDSA collateral</option>
               </select></label>
-            </details>}
+            </div>}
+            {supportsShrincsOwner(managementCaps) && ((managementOperation === 'register' && (fundedRegistration || boundRegistration)) ||
+              managementOperation === 'updateRegistrar' || (['registerOperator', 'rotateOperator'].includes(managementOperation) && context?.node?.pqOwnerRecord)) &&
+              <label>Owner signature scheme<select value={managementFields.ownerScheme || ''} onChange={event => managementChange('ownerScheme', event.target.value)} disabled={!!busy}>
+                <option value="">{managementOperation !== 'register' && context?.node?.pqOwnerRecord ? 'Keep the current scheme' : 'Default (SLH-DSA)'}</option>
+                <option value="shrincs-sha256">SHRINCS SHA-256</option><option value="slh-shake-128s">SLH-DSA SHAKE-128s</option>
+              </select></label>}
+            {managementOperation === 'register' && managementField('operatorRewardBasisPoints', 'Operator reward (basis points, 100 = 1%)', { type: 'number', min: 0, max: 10000, step: 1 })}
+          </details>
+          {managementOperation !== 'register' && <p>{selected ? `Selected node: ${selected.label || selected.proTxHash}` : 'Select a node from your watch list first.'}</p>}
+          {managementOperation === 'register' && <>
+            {collateralMode === 'existing' && <h3>Use existing legacy collateral</h3>}
             {(fundedRegistration || boundRegistration) && collateralField()}
             {(!fundedRegistration || selectedFunding) && <>
               {managementField('collateralTxid', 'Collateral transaction ID', { required: true, maxLength: 64 })}
@@ -579,7 +573,6 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
             {managementField('service', 'Public service IP and port', { required: true })}
             {!boundRegistration && managementField('ownerAddress', pq ? 'Owner P2MR address' : 'Owner address (separate from collateral)', { required: true })}
             {managementField('votingAddress', pq ? 'Voting P2MR address' : 'Voting address (separate from collateral)', { required: true })}
-            {managementField('operatorRewardBasisPoints', 'Operator reward (basis points, 100 = 1%)', { type: 'number', min: 0, max: 10000, step: 1 })}
           </>}
           {canRollCollateral && <label><input type="checkbox" checked={rollover} onChange={event => managementChange('rollover',event.target.checked)} disabled={!!busy}/>Move the existing collateral to P2MR and retain node seniority</label>}
           {rollover && collateralField()}
@@ -603,6 +596,17 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
           <button className="button button--primary" disabled={!!busy || !managementCaps?.operations.includes(managementOperation) || (managementOperation !== 'register' && (!selected || (needsOwnerEnrollment && !firstOwnerEnrollment)))}>Prepare operation</button>
         </form>}
       </details>
+      <div className="auth-card">
+        <h2>Network and protocol</h2>
+        <p>{capabilities ? `${capabilities.network} · ${capabilities.chain.era === 'pq-v4' ? 'Post-quantum' : 'Legacy BLS'}` : loadErrors.capabilities ? 'Network and protocol unavailable' : 'Checking configured network…'}</p>
+        {loadingResources.length > 0 && <p role="status">Loading {loadingResources.map((resource) => BOOTSTRAP_LABELS[resource]).join(', ')}…</p>}
+        <details><summary>Network details, fees and hosting</summary>
+        <label>Fee rate (satoshis per vbyte)<input type="number" min="1" max="1000" step="1" value={feeRate} disabled={!!busy || !capabilities} onChange={(event) => { invalidateIntent(); setFeeRate(event.target.value); }} /></label>
+        <p className="auth-card__hint">The exact total is shown before signing. Pali independently enforces your maximum fee; this page cannot raise it.</p>
+        <ul>{SENTRY_OPERATIONS.map((operation) => <li key={operation.id}>{operation.label} — {operation.role}: {capabilities?.operations?.includes(operation.id) ? 'Available' : 'Not supported by the connected protocol adapter'}</li>)}</ul>
+        <p>Self-hosted nodes use the same on-chain identity as hosted nodes. Changing a hosting provider does not change ownership. NodeHub provisioning is optional and is not enabled here.</p>
+        </details>
+      </div>
       <div className="auth-card"><h2>Your nodes</h2>
         <NodeImport capabilities={capabilities} watched={nodes} service={service} onImported={updateNodes} onBusyChange={importBusy} disabled={!!busy} />
         <ul className="sentry-node-list">{nodes.map((node) => <li key={`${node.network}:${node.proTxHash}`}><button className="button button--ghost" disabled={!!busy} onClick={() => select(node)}>{node.label || `${node.proTxHash.slice(0, 12)}…`} <small>{node.network}</small></button><button className="button button--ghost" disabled={!!busy} onClick={() => stopWatching(node)} aria-label="Remove watch record">Stop watching</button></li>)}</ul>
@@ -618,7 +622,7 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
         </div>}
         <button type="button" className="button button--ghost" disabled={!!busy || !selectedCaps} onClick={linkNode}>Link node to Pali</button>
         <p>Pali independently verifies the node and asks before saving its public metadata. If this wallet owns the collateral, Pali protects that exact output. Import signing keys directly in Pali, never here.</p>
-        {needsOwnerEnrollment ? <p>{ERROR_COPY.owner_enrollment_required} Choose “Enroll the first P2MR owner” under Registration and authority management.</p> : <form onSubmit={prepare}>
+        {needsOwnerEnrollment ? <p>{ERROR_COPY.owner_enrollment_required} Choose “Enroll the first P2MR owner” under Advanced registration and node actions.</p> : <form onSubmit={prepare}>
           <label>NEVM address<select value={draft.nevmMode} onChange={field('nevmMode')} disabled={!!busy}><option value="keep">Keep current registration</option><option value="set">Add or update address</option><option value="remove">Remove registration</option></select></label>
           {draft.nevmMode === 'set' && <label>New NEVM address<input value={draft.nevmAddress} onChange={field('nevmAddress')} placeholder="0x…" maxLength={42} spellCheck="false" required /></label>}
           {draft.nevmMode === 'remove' && <p className="auth-alert auth-alert--error">This explicitly unregisters the NEVM address. It is not the same as leaving the field unchanged.</p>}

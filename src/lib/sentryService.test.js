@@ -1,5 +1,5 @@
 import { sentryP2MRAddress } from '@sidhujag/sysweb3-sentry';
-import { createSentryService, ownerSuiteChanges, serviceChanges, normalizeProTxHash } from './sentryService';
+import { createSentryService, ownerSuiteChanges, serviceChanges, normalizeProTxHash, supportsShrincsOwner } from './sentryService';
 test('NEVM omission preserves registration, blank set is not implicit removal', () => {
   expect(serviceChanges({ nevmMode: 'keep', serviceMode: 'set', service: '1.2.3.4:8369' })).toEqual({ service: '1.2.3.4:8369' });
   expect(serviceChanges({ nevmMode: 'remove' })).toEqual({ nevmAddress: '' });
@@ -93,4 +93,29 @@ test('owner suite fields use the typed registration and successor selectors', ()
   expect(() => ownerSuiteChanges({ ...opts, operation: 'registerOperator', capabilities: {} })).toThrow(/unavailable/);
   expect(() => ownerSuiteChanges({ ...opts, operation: 'registerOperator', walletCaps: {} })).toThrow(/Update Pali/);
   expect(() => ownerSuiteChanges({ ...opts, operation: 'updateRegistrar', address: undefined })).toThrow(/successor owner address/);
+});
+
+
+test.each([
+  ['mainnet', '0000022642db0346b6e01c2a397471f4f12e65d4f4251ec96c1f85367a61a7ab', 'sys'],
+  ['testnet', '0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222', 'tsys'],
+])('uses verified %s genesis and native HRP for SHRINCS funding', async (network, genesisHash, hrp) => {
+  const caps = { ...capabilities, network, chain: { genesisHash } };
+  const receive = sentryP2MRAddress('12'.repeat(32), hrp);
+  const changeAddress = sentryP2MRAddress('34'.repeat(32), hrp);
+  const wallet = jest.fn().mockResolvedValueOnce([receive]).mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({ address: receive }).mockResolvedValueOnce(changeAddress);
+  expect(supportsShrincsOwner(caps)).toBe(true);
+  expect(supportsShrincsOwner({ ...caps, shrincsPaymentActive: false })).toBe(false);
+  expect(supportsShrincsOwner({ ...caps, chain: { genesisHash: genesis } })).toBe(false);
+  await expect(createSentryService({}, wallet).fundingIdentity({ ...nativeOptions, capabilities: caps })).resolves.toEqual({
+    fundingProfile: 'p2mr-hd-v1', xpub: receive, changeAddress,
+  });
+  const wrongWallet = jest.fn().mockResolvedValueOnce([address]).mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({ address });
+  await expect(createSentryService({}, wrongWallet).fundingIdentity({ ...nativeOptions, capabilities: caps })).rejects.toThrow();
+  expect(wrongWallet).not.toHaveBeenCalledWith('sys_getChangeAddress');
+  const wrongChange = jest.fn().mockResolvedValueOnce([receive]).mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({ address: receive }).mockResolvedValueOnce(address);
+  await expect(createSentryService({}, wrongChange).fundingIdentity({ ...nativeOptions, capabilities: caps })).rejects.toThrow();
 });

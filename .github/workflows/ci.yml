@@ -50,7 +50,13 @@ jobs:
               (github.event_name == 'pull_request' &&
                 github.event.pull_request.head.repo.full_name == github.repository &&
                 github.head_ref == 'codex/bind-sentry-capabilities-to-active-network' &&
-                github.base_ref == 'codex/sysnode-guided-sentry-setup')))
+                github.base_ref == 'codex/sysnode-guided-sentry-setup'))) ||
+          (github.repository == 'syscoin/sysnode-info' &&
+            ((github.event_name == 'push' && github.ref == 'refs/heads/codex/sysnode-sentry-release-composition') ||
+              (github.event_name == 'pull_request' &&
+                github.event.pull_request.head.repo.full_name == github.repository &&
+                github.head_ref == 'codex/sysnode-sentry-release-composition' &&
+                github.base_ref == 'codex/bind-sentry-capabilities-to-active-network')))
         uses: actions/checkout@v4
         with:
           repository: sidhujag/sysweb3
@@ -69,7 +75,13 @@ jobs:
               (github.event_name == 'pull_request' &&
                 github.event.pull_request.head.repo.full_name == github.repository &&
                 github.head_ref == 'codex/bind-sentry-capabilities-to-active-network' &&
-                github.base_ref == 'codex/sysnode-guided-sentry-setup')))
+                github.base_ref == 'codex/sysnode-guided-sentry-setup'))) ||
+          (github.repository == 'syscoin/sysnode-info' &&
+            ((github.event_name == 'push' && github.ref == 'refs/heads/codex/sysnode-sentry-release-composition') ||
+              (github.event_name == 'pull_request' &&
+                github.event.pull_request.head.repo.full_name == github.repository &&
+                github.head_ref == 'codex/sysnode-sentry-release-composition' &&
+                github.base_ref == 'codex/bind-sentry-capabilities-to-active-network')))
         run: |
           npm --prefix sdk-review/packages/sysweb3-sentry ci --ignore-scripts --include=dev
           npm --prefix sdk-review/packages/sysweb3-sentry run build
