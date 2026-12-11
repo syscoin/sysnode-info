@@ -40,11 +40,14 @@ jobs:
           cache: npm
 
       - name: Checkout reviewed Sentry SDK
+        id: sentry-sdk
         if: >-
           github.head_ref == 'codex/p2mr-sentry-management' ||
           github.base_ref == 'codex/p2mr-sentry-management' ||
           github.ref == 'refs/heads/codex/p2mr-sentry-management' ||
           github.ref == 'refs/heads/codex/sysnode-guided-sentry-setup' ||
+          (github.repository == 'syscoin/sysnode-info' &&
+            github.ref == 'refs/heads/codex/launch-integration-20261211') ||
           (github.repository == 'syscoin/sysnode-info' &&
             ((github.event_name == 'push' && github.ref == 'refs/heads/codex/bind-sentry-capabilities-to-active-network') ||
               (github.event_name == 'pull_request' &&
@@ -65,23 +68,7 @@ jobs:
           persist-credentials: false
 
       - name: Cache reviewed Sentry SDK
-        if: >-
-          github.head_ref == 'codex/p2mr-sentry-management' ||
-          github.base_ref == 'codex/p2mr-sentry-management' ||
-          github.ref == 'refs/heads/codex/p2mr-sentry-management' ||
-          github.ref == 'refs/heads/codex/sysnode-guided-sentry-setup' ||
-          (github.repository == 'syscoin/sysnode-info' &&
-            ((github.event_name == 'push' && github.ref == 'refs/heads/codex/bind-sentry-capabilities-to-active-network') ||
-              (github.event_name == 'pull_request' &&
-                github.event.pull_request.head.repo.full_name == github.repository &&
-                github.head_ref == 'codex/bind-sentry-capabilities-to-active-network' &&
-                github.base_ref == 'codex/sysnode-guided-sentry-setup'))) ||
-          (github.repository == 'syscoin/sysnode-info' &&
-            ((github.event_name == 'push' && github.ref == 'refs/heads/codex/sysnode-sentry-release-composition') ||
-              (github.event_name == 'pull_request' &&
-                github.event.pull_request.head.repo.full_name == github.repository &&
-                github.head_ref == 'codex/sysnode-sentry-release-composition' &&
-                github.base_ref == 'codex/bind-sentry-capabilities-to-active-network')))
+        if: steps.sentry-sdk.outcome == 'success'
         run: |
           npm --prefix sdk-review/packages/sysweb3-sentry ci --ignore-scripts --include=dev
           npm --prefix sdk-review/packages/sysweb3-sentry run build
