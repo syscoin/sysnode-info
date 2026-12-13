@@ -200,7 +200,9 @@ If you discover a security issue, please avoid opening a public issue with explo
 
 Use Node.js 26.12.1 or a newer patched 26.x release. The exact development and CI version is recorded in `.nvmrc`; run `nvm install && nvm use` before installing dependencies.
 
-The Sentry SDK comes from the backend’s pinned archive. The backend CI rebuilds it from the reviewed SDK commit. Keep the archive URL and SHA-512 integrity in the lockfile in sync when updating the SDK.
+Install the published `@sidhujag/sysweb3-sentry` package with `npm ci`.
+Publish the SDK release before merging this application. Only prepublication
+CI builds the reviewed candidate and checks it against the npm lockfile.
 
 ### Pali mobile for Sentry management
 
