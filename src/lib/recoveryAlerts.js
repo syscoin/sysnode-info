@@ -1,18 +1,25 @@
+import { sha256 } from '@noble/hashes/sha2';
+import { bytesToHex } from '@noble/hashes/utils';
 import { apiClient } from './apiClient';
 
 const guardianPath = '/api/recovery/guardian';
 
+function guardianAccount({ id, email }) {
+  const account = bytesToHex(sha256(JSON.stringify([id, email])));
+  return { headers: { 'X-Sysnode-Account': account } };
+}
+
 export function createRecoveryAlertsService(client = apiClient) {
   return {
-    async guardian() {
-      return (await client.get(guardianPath)).data;
+    async guardian(user) {
+      return (await client.get(guardianPath, guardianAccount(user))).data;
     },
-    async watchGuardian(account, label) {
-      return (await client.post(guardianPath, { account, label })).data;
+    async watchGuardian(user, account, label) {
+      return (await client.post(guardianPath, { account, label }, guardianAccount(user))).data;
     },
-    async disableGuardian(id, credentials) {
+    async disableGuardian(user, id, credentials) {
       const path = `${guardianPath}/${encodeURIComponent(id)}/disable`;
-      return (await client.post(path, credentials)).data;
+      return (await client.post(path, credentials, guardianAccount(user))).data;
     },
     async chains() {
       return (await client.get('/api/recovery/chains')).data.chains;

@@ -65,7 +65,7 @@ test('opt-in sends only the public account and label, then shows catch-up', asyn
   fireEvent.click(button('Watch address'));
   expect(await screen.findByText('Checking chain history')).toBeVisible();
   expect(screen.getByText(/Watch saved/)).toBeVisible();
-  expect(service.watchGuardian.mock.calls).toEqual([[address, 'Daily']]);
+  expect(service.watchGuardian.mock.calls).toEqual([[user, address, 'Daily']]);
   expect(authService.deriveStepUpAuthHash).not.toHaveBeenCalled();
   expect(screen.getByLabelText(/Deployed zkSYS/)).toHaveValue('');
 });
@@ -107,8 +107,8 @@ test('disabled monitor with an existing watch still permits password and TOTP co
   await waitFor(() => expect(service.guardian).toHaveBeenCalledTimes(2));
   expect(screen.queryByText('Guardian watch')).toBeNull();
   expect(service.disableGuardian.mock.calls).toEqual([
-    [2, { oldAuthHash: 'test-hash' }],
-    [2, { oldAuthHash: 'test-hash', code: '123456' }],
+    [user, 2, { oldAuthHash: 'test-hash' }],
+    [user, 2, { oldAuthHash: 'test-hash', code: '123456' }],
   ]);
   expect(screen.queryByText(address)).toBeNull();
 });
@@ -128,6 +128,92 @@ test('a new session clears pending step-up credentials before dispatch', async (
   expect(screen.queryByText(address)).toBeNull();
   expect(screen.getByLabelText(/Deployed zkSYS/)).toHaveValue('');
 });
+
+test.each(['network_error', 'already_subscribed', 'invalid_response'])(
+  'reconciles %s once without repeating enrollment',
+  async code => {
+    service.guardian.mockResolvedValueOnce({ ...list, watches: [] });
+    if (code === 'invalid_response') service.watchGuardian.mockResolvedValueOnce(null);
+    else service.watchGuardian.mockRejectedValueOnce({ code });
+    render(<GuardianWatchCard />);
+    await screen.findByLabelText(/Deployed zkSYS/);
+    enter(/Deployed zkSYS/, address);
+    fireEvent.click(button('Watch address'));
+    expect(await screen.findByText('This address is on your watch list.')).toBeVisible();
+    expect(screen.getByText(address)).toBeVisible();
+    expect(service.watchGuardian).toHaveBeenCalledTimes(1);
+    expect(service.guardian).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('alert')).toBeNull();
+  },
+);
+
+test('a lost first enrollment and unavailable read leave a manual refresh', async () => {
+  service.guardian.mockResolvedValueOnce({ ...list, watches: [] })
+    .mockRejectedValueOnce({ code: 'network_error' });
+  service.watchGuardian.mockRejectedValueOnce({ code: 'network_error' });
+  render(<GuardianWatchCard />);
+  await screen.findByLabelText(/Deployed zkSYS/);
+  enter(/Deployed zkSYS/, address);
+  fireEvent.click(button('Watch address'));
+  await screen.findByText(/Watch status unavailable/);
+  expect(button('Watch address')).toBeDisabled();
+  fireEvent.click(button('Refresh watch status'));
+  expect(await screen.findByText(address)).toBeVisible();
+  expect(service.watchGuardian).toHaveBeenCalledTimes(1);
+});
+
+test('an uncertain enrollment cannot claim a different watch and keeps the entered address', async () => {
+  const other = '0x' + '45'.repeat(20);
+  service.guardian.mockResolvedValueOnce({ ...list, watches: [] });
+  service.watchGuardian.mockRejectedValueOnce({ status: 502 });
+  render(<GuardianWatchCard />);
+  await screen.findByLabelText(/Deployed zkSYS/);
+  enter(/Deployed zkSYS/, other);
+  fireEvent.click(button('Watch address'));
+  expect(await screen.findByText(address)).toBeVisible();
+  expect(screen.queryByRole('status')).toBeNull();
+  expect(screen.getByLabelText(/Deployed zkSYS/)).toHaveValue(other);
+  expect(button('Refresh watch status')).toBeEnabled();
+  expect(service.watchGuardian).toHaveBeenCalledTimes(1);
+});
+
+test('a session change clears the form and reloads the authenticated account before any retry', async () => {
+  const refresh = jest.fn().mockResolvedValue(null);
+  const auth = { user, handleAuthLost: jest.fn(), refresh };
+  useAuth.mockReturnValue(auth);
+  service.watchGuardian.mockRejectedValueOnce({ code: 'session_changed' });
+  const { rerender } = render(<GuardianWatchCard />);
+  await screen.findByText(address);
+  enter(/Deployed zkSYS/, address);
+  fireEvent.click(button('Watch address'));
+  await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+  expect(screen.queryByText(address)).toBeNull();
+  expect(screen.queryByLabelText(/Deployed zkSYS/)).toBeNull();
+  // A response with the same principal must not start an automatic conflict loop.
+  useAuth.mockReturnValue({ ...auth, user: { ...user } });
+  rerender(<GuardianWatchCard />);
+  expect(service.watchGuardian).toHaveBeenCalledTimes(1);
+  expect(service.guardian).toHaveBeenCalledTimes(1);
+});
+
+test.each(['different user', 'removed watch', 'replaced watch'])(
+  'visibility refresh clears step-up credentials for a %s',
+  async change => {
+    const refresh = jest.fn().mockResolvedValue(null);
+    useAuth.mockReturnValue({ user, handleAuthLost: jest.fn(), refresh });
+    render(<GuardianWatchCard />);
+    fireEvent.click(await screen.findByText('Disable watch…'));
+    enter('Current Sysnode password', 'test-only');
+    if (change === 'different user') service.guardian.mockRejectedValueOnce({ code: 'session_changed' });
+    else service.guardian.mockResolvedValueOnce({ ...list, watches: change === 'removed watch'
+      ? [] : [{ ...watch, account: '0x' + '45'.repeat(20) }] });
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(screen.queryByLabelText('Current Sysnode password')).toBeNull();
+    expect(screen.queryByText(address)).toBeNull();
+    expect(refresh).toHaveBeenCalledTimes(change === 'different user' ? 1 : 0);
+    expect(service.disableGuardian).not.toHaveBeenCalled();
+  },
+);
 
 test('a wrong network cannot enable enrollment and session expiry is handled', async () => {
   const handleAuthLost = jest.fn();

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { useAuth } from '../context/AuthContext';
 import { authService } from '../lib/authService';
@@ -59,14 +59,14 @@ function LastEvent({ event }) {
 }
 
 export default function GuardianWatchCard() {
-  const { user, handleAuthLost } = useAuth();
+  const { user, handleAuthLost, refresh } = useAuth();
   if (user?.id == null || !user.emailVerified) return null;
   return (
-    <Watch key={user.id + ':' + user.email} user={user} handleAuthLost={handleAuthLost} />
+    <Watch key={user.id + ':' + user.email} user={user} handleAuthLost={handleAuthLost} refreshAuth={refresh} />
   );
 }
 
-function Watch({ user, handleAuthLost }) {
+function Watch({ user, handleAuthLost, refreshAuth }) {
   const [open, setOpen] = useState(() => window.location.hash === '#guardian-watch');
   const [data, setData] = useState(null);
   const [stale, setStale] = useState(false);
@@ -78,22 +78,36 @@ function Watch({ user, handleAuthLost }) {
   const generation = useRef(0);
   const busy = useRef(false);
 
-  const load = useCallback(async () => {
-    if (busy.current) return;
-    const request = ++generation.current;
+  const sessionChanged = useCallback((err) => {
+    if (!['session_changed', 'email_not_verified', 'unauthorized'].includes(err.code)) return false;
+    select(null);
+    setData(null);
+    setStale(true);
+    // Refresh replaces the account or clears it on failure. Never retry a write.
+    if (err.code === 'unauthorized') handleAuthLost();
+    else refreshAuth().catch(() => {});
+    return true;
+  }, [handleAuthLost, refreshAuth]);
+
+  const { id, email } = user;
+  const read = useCallback(async (request) => {
     try {
-      const next = await service.guardian();
+      const next = await service.guardian({ id, email });
       if (request !== generation.current) return;
       if (next?.chainId !== 5757 || typeof next.enabled !== 'boolean' ||
           !Array.isArray(next.watches)) throw new Error('invalid_response');
       setData(next);
       setStale(false);
+      return next;
     } catch (err) {
-      if (request !== generation.current) return;
-      if (err.code === 'unauthorized') return handleAuthLost();
+      if (request !== generation.current || sessionChanged(err)) return;
       setStale(true);
     }
-  }, [handleAuthLost]);
+  }, [sessionChanged, id, email]);
+
+  const load = useCallback(() => {
+    if (!busy.current) return read(++generation.current);
+  }, [read]);
 
   useEffect(() => {
     load();
@@ -101,15 +115,20 @@ function Watch({ user, handleAuthLost }) {
   }, [load]);
 
   useEffect(() => {
-    if (!open || !data?.watches.length) return;
+    if (!open) return;
     const refresh = () => { if (!document.hidden) load(); };
-    const timer = setInterval(refresh, 30000);
+    const timer = data?.watches.length ? setInterval(refresh, 30000) : null;
     document.addEventListener('visibilitychange', refresh);
     return () => {
       clearInterval(timer);
       document.removeEventListener('visibilitychange', refresh);
     };
   }, [open, data?.watches.length, load]);
+
+  useLayoutEffect(() => {
+    if (removing && !data?.watches.some(w => w.id === removing.id && w.account === removing.account))
+      select(null);
+  }, [data, removing]);
 
   function select(watch) {
     setRemoving(watch);
@@ -129,6 +148,7 @@ function Watch({ user, handleAuthLost }) {
     setSaving(true);
     setError('');
     setNotice('');
+    let account;
     try {
       let result;
       if (removing) {
@@ -137,14 +157,14 @@ function Watch({ user, handleAuthLost }) {
         );
         if (request !== generation.current) return;
         const code = values.get('code');
-        result = await service.disableGuardian(removing.id, {
+        result = await service.disableGuardian(user, removing.id, {
           oldAuthHash, ...(code ? { code } : {}),
         });
       } else {
-        const account = values.get('account').trim();
+        account = values.get('account').trim();
         if (!ADDRESS.test(account) || /^0x0+$/.test(account))
           return setError('Enter a public zkSYS address beginning with 0x and 40 hex digits.');
-        result = await service.watchGuardian(account, values.get('label').trim());
+        result = await service.watchGuardian(user, account, values.get('label').trim());
       }
       if (request !== generation.current) return;
       if (result?.ok !== true) throw new Error('invalid_response');
@@ -159,8 +179,18 @@ function Watch({ user, handleAuthLost }) {
         setNotice('Watch saved.');
       }
     } catch (err) {
-      if (request !== generation.current) return;
-      if (err.code === 'unauthorized') return handleAuthLost();
+      if (request !== generation.current || sessionChanged(err)) return;
+      // A failed response may still have committed. Reconcile once without a second POST.
+      if (account && (err.code === 'already_subscribed' || err.code === 'network_error' ||
+          err.message === 'invalid_response' || err.status === 408 || err.status >= 500)) {
+        const next = await read(request);
+        if (!next) return;
+        if (next.watches.some(w => w.account?.toLowerCase() === account.toLowerCase())) {
+          form.reset();
+          setNotice('This address is on your watch list.');
+          return;
+        }
+      }
       if (err.code === 'totp_required') setNeedCode(true);
       setError(ERRORS[err.code] || errorText(err));
       return;
@@ -201,7 +231,7 @@ function Watch({ user, handleAuthLost }) {
           {stale && <p className="auth-alert auth-alert--warning" role="alert">Watch status unavailable. Check your account in Pali.</p>}
           {data && !data.enabled && <p className="recovery-note">Monitoring is paused. You can still disable a watch.</p>}
           {notice && <p className="auth-alert auth-alert--success" role="status">{notice}</p>}
-          {(stale || data?.watches.length > 0) && <button type="button" className="auth-linklike recovery-refresh"
+          {(stale || error || data?.watches.length > 0) && <button type="button" className="auth-linklike recovery-refresh"
             disabled={saving} onClick={load}>Refresh watch status</button>}
           {data?.watches.map((watch) => {
             const delayed = stale || !data.enabled || (watch.status === 'active' &&
