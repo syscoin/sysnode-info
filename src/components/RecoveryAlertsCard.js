@@ -13,7 +13,7 @@ import './RecoveryAlertsCard.css';
 
 const ERROR_COPY = {
   wallet_unavailable:
-    'Open this page in a browser with Pali or another compatible smart-account wallet.',
+    'Open this page in a browser with a compatible smart-account wallet.',
   wallet_account_missing:
     'Select your smart account in the wallet, then connect again.',
   unsupported_chain:
@@ -552,7 +552,7 @@ export default function RecoveryAlertsCard({
             Recovery alerts
           </h2>
           <p className="auth-card__hint">
-            Email warnings when guardian recovery starts on your smart account.
+            Email warnings for legacy smart accounts. Enrollment requires a wallet signature.
           </p>
         </div>
         <button
@@ -650,40 +650,23 @@ export default function RecoveryAlertsCard({
                         {hasPendingRecovery
                           ? 'If you did not request recovery, review it in your wallet now. Disabling emails below does not stop recovery.'
                           : hasExecutedRecovery
-                          ? 'Recovery has executed. Review this account’s current approval methods and activity in Pali. Disabling emails cannot undo it.'
-                          : 'The recovery state needs review. Check this account’s current status and approval methods in Pali.'}
+                          ? 'Recovery has executed. Review this account’s current approval methods and activity in your wallet. Disabling emails cannot undo it.'
+                          : 'The recovery state needs review. Check this account’s current status and approval methods in your wallet.'}
                       </p>
                       <details className="recovery-link-details">
-                        <summary>How to review in Pali</summary>
-                        <ol>
-                          <li>
-                            Open Pali and select this account on{' '}
-                            {network
-                              ? network.name
-                              : `chain ${subscription.chainId}`}
-                            .
-                          </li>
-                          <li>
-                            Open <strong>Smart account</strong>, then choose{' '}
-                            <strong>Manage</strong> beside{' '}
-                            <strong>Recovery guardian</strong>.
-                          </li>
-                          {hasPendingRecovery && (
-                            <li>
-                              If recovery is unexpected, use{' '}
-                              <strong>Disable guardian recovery</strong>. This
-                              needs your current approval method and a network
-                              fee.
-                            </li>
-                          )}
-                        </ol>
-                        <a
-                          href="https://docs.paliwallet.com/docs/users/recovery-and-backups"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        >
-                          Read the recovery guide
-                        </a>
+                        <summary>How to review this smart account</summary>
+                        <p>
+                          Open the wallet that manages this account on{' '}
+                          {network ? network.name : `chain ${subscription.chainId}`}.
+                          Check its guardian recovery settings.
+                        </p>
+                        {hasPendingRecovery && (
+                          <p>
+                            To stop an unexpected recovery, use the wallet’s
+                            cancellation action. This requires your current
+                            approval method and a network fee.
+                          </p>
+                        )}
                       </details>
                     </div>
                   )}
@@ -889,9 +872,8 @@ export default function RecoveryAlertsCard({
                   </>
                 ) : (
                   <p className="auth-alert auth-alert--warning">
-                    Open this page in a browser with Pali or another compatible
-                    smart-account wallet. Select your smart account in the
-                    wallet before connecting.
+                    {ERROR_COPY.wallet_unavailable} Select your smart account
+                    before connecting.
                   </p>
                 )}
                 {loaded && !chains.length && (

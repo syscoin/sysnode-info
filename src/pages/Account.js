@@ -44,7 +44,7 @@ export default function Account() {
     <>
       <PageMeta
         title="Account"
-        description="Manage your Sysnode account, smart-account recovery alerts and Sentry Node keys."
+        description="Manage your Sysnode account, email alerts and Sentry Node keys."
       />
       <section className="page-hero auth-hero">
         <div className="site-wrap">

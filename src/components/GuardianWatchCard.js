@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { useAuth } from '../context/AuthContext';
 import { authService } from '../lib/authService';
 import { ADDRESS, recoveryAlertsService as service } from '../lib/recoveryAlerts';
-import { AccountAddress, datetime, errorText, monitoringCopy } from './RecoveryAlertsCard';
+import { AccountAddress, errorText, monitoringCopy } from './RecoveryAlertsCard';
 import PasswordInput from './PasswordInput';
 
 const EVENTS = {
@@ -12,9 +12,10 @@ const EVENTS = {
   approved: 'Protected request approved',
   cancelled: 'Protected request canceled',
   frozen: 'Account frozen',
-  recovery: 'Recovery requested',
+  recovery: 'Recovery started',
   consent: 'Recovery consent recorded',
   recovered: 'Account recovered',
+  retired: 'Guardian removed',
   reorg: 'Chain history changed. Recheck this account in Pali.',
 };
 
@@ -34,22 +35,34 @@ function revealWatch(node) {
     node.scrollIntoView?.({ block: 'start', behavior: 'instant' });
 }
 
+const utc = milliseconds => new Date(milliseconds).toUTCString().replace('GMT', 'UTC');
+
 function LastEvent({ event }) {
-  if (!event) return <p className="recovery-note">No events recorded yet.</p>;
+  if (!event) return <p className="recovery-note">No events recorded yet. Check spending and recovery in Pali.</p>;
+  const { kind, readyAt } = event;
+  const recovery = ['recovery', 'consent', 'recovered', 'retired'].includes(kind);
+  const hash = kind === 'frozen' ? 'Cleared request hash' : recovery ? 'Proposal hash' : 'Request hash';
+  const title = kind === 'retired' && event.request ? 'Recovery declined and guardian removed' : EVENTS[kind];
   return (
     <div className="recovery-operation">
-      <strong>{event.kind === 'approved' && event.succeeded === false
-        ? 'Request approved, execution failed' : EVENTS[event.kind] || 'Guardian activity'}</strong>
-      <span>Seen {datetime(event.observedAt)}</span>
-      {event.readyAt > 0 && <span>Ready from {datetime(event.readyAt)}</span>}
+      <strong aria-live="polite">{kind === 'approved' && event.succeeded === false
+        ? 'Request approved, execution failed' : title || 'Guardian activity'}</strong>
+      <span>Seen {utc(event.observedAt * 1000)}</span>
+      {kind === 'frozen' && <span>{event.txHash ? 'This freeze did not start recovery.' :
+        'Spending was frozen at enrollment.'}</span>}
+      {kind === 'approved' && <span>Check the final outcome in Pali.</span>}
+      {kind === 'recovery' && <span>“Start recovery” freezes spending.</span>}
+      {(recovery || kind === 'frozen') && <span>Open Pali → Guardian to check the current recovery request and available actions.</span>}
+      {kind === 'queued' && readyAt > 0 && <span>Earliest release {utc(readyAt * 1000)}</span>}
+      {kind === 'queued' && <span>Compare the hash in Pali. Never approve an unknown request.</span>}
       {event.request && (
         <>
-          <span>Request hash</span>
-          <AccountAddress address={event.request} label="request hash" />
+          <span>{hash}</span>
+          <AccountAddress address={event.request} label={hash.toLowerCase()} />
         </>
       )}
       {event.txHash && (
-        <details>
+        <details className="recovery-link-details">
           <summary>Transaction hash</summary>
           <AccountAddress address={event.txHash} label="transaction hash" />
         </details>
@@ -213,10 +226,10 @@ function Watch({ user, handleAuthLost, refreshAuth }) {
             </svg>
             Guardian watch
           </h2>
-          <p className="auth-card__hint">Email alerts for protected spending and recovery on zkSYS (5757).</p>
+          <p className="auth-card__hint">Optional email alerts for zkSYS (5757). Pali works without Sysnode.</p>
         </div>
         <button type="button" className="auth-card__disclosure-toggle"
-          aria-expanded={open} aria-controls="guardian-watch-body"
+          aria-expanded={open} aria-controls={open ? 'guardian-watch-body' : undefined}
           aria-label={open ? 'Collapse Guardian watch' : 'Expand Guardian watch'}
           disabled={saving} onClick={() => {
             select(null);
@@ -241,13 +254,16 @@ function Watch({ user, handleAuthLost, refreshAuth }) {
               <article key={watch.id} className="recovery-subscription">
                 <div className="recovery-subscription__heading">
                   <h3>{watch.label || 'zkSYS account'}</h3>
-                  <span className={`status-chip ${status.tone}`}>{status.title}</span>
+                  <span aria-live="polite" className={`status-chip ${status.tone}`}>{status.title}</span>
                 </div>
                 <AccountAddress address={watch.account} />
                 <p className="recovery-note">
-                  {watch.lastCheckedAt ? `Last checked ${datetime(watch.lastCheckedAt, true)}` : 'Not yet checked'}
+                  {watch.lastCheckedAt ? `Last checked ${utc(watch.lastCheckedAt)}` : 'Not yet checked'}
                   {watch.lastBlock != null && ` · Block ${watch.lastBlock}`}
                 </p>
+                {status.tone === 'is-warning' && !stale && (
+                  <p className="recovery-note">Alerts may be delayed. Check current activity in Pali.</p>
+                )}
                 <LastEvent key={watch.latest?.txHash} event={watch.latest} />
                 <button type="button" className="auth-linklike recovery-disable"
                   disabled={saving} onClick={() => select(watch)} aria-label={`Disable watch for ${watch.account}`}>Disable watch…</button>
@@ -281,28 +297,32 @@ function Watch({ user, handleAuthLost, refreshAuth }) {
               </div>
             </form>
           ) : data?.enabled && (
-            <form className="recovery-enroll" onSubmit={submit}>
-              <p className="auth-card__hint">
-                Watching an address links it to your verified Sysnode email,{' '}
-                <strong className="recovery-email">{user.email}</strong>.
-              </p>
-              <p className="recovery-note">
-                Sysnode never asks for keys, signatures or fees. It never sends payments or freezes your account.
-                Alerts can arrive late. Check the request in Pali. Never approve an unknown request.
-              </p>
-              <div className="auth-field">
-                <label className="auth-label" htmlFor="guardian-address">Deployed zkSYS account address</label>
-                <input className="auth-input" id="guardian-address" name="account"
-                  autoComplete="off" placeholder="0x…" required disabled={saving} />
-              </div>
-              <div className="auth-field">
-                <label className="auth-label" htmlFor="guardian-label">Label (optional)</label>
-                <input className="auth-input" id="guardian-label" name="label"
-                  maxLength={64} disabled={saving} />
-              </div>
-              <button type="submit" className="button button--primary"
-                disabled={saving || stale}>Watch address</button>
-            </form>
+            <details className="recovery-link-details" open={!data.watches.length || !!error}>
+              <summary hidden={!data.watches.length}>Watch another address</summary>
+              <form className="recovery-enroll" onSubmit={submit}>
+                <p id="guardian-privacy" className="auth-card__hint">
+                  Watching a public address links it to your verified Sysnode email,{' '}
+                  <strong className="recovery-email">{user.email}</strong>.
+                </p>
+                <p className="recovery-note">
+                  Guardian watch never asks for keys, signatures or fees. It never sends payments or freezes your account.
+                  Manage spending and recovery in Pali.
+                </p>
+                <div className="auth-field">
+                  <label className="auth-label" htmlFor="guardian-address">Deployed zkSYS account address</label>
+                  <input className="auth-input" id="guardian-address" name="account"
+                    aria-describedby="guardian-privacy" spellCheck={false} autoCapitalize="none" autoCorrect="off"
+                    autoComplete="off" placeholder="0x…" required disabled={saving} />
+                </div>
+                <div className="auth-field">
+                  <label className="auth-label" htmlFor="guardian-label">Label (optional)</label>
+                  <input className="auth-input" id="guardian-label" name="label"
+                    maxLength={64} disabled={saving} />
+                </div>
+                <button type="submit" className="button button--primary"
+                  disabled={saving || stale}>Watch address</button>
+              </form>
+            </details>
           )}
         </div>
       )}

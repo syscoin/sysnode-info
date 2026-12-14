@@ -52,7 +52,14 @@ REACT_APP_API_BASE=https://your-backend.example npm start
 
 The value is read at build time by both `src/lib/apiClient.js` (authenticated surface) and `src/lib/api.js` (anonymous surface — superblock timing, governance feed, masternode stats) outside production. Without it, development requests use `http://localhost:3001`; production requests use same-origin relative paths. Keeping the API under the SPA origin preserves host-only `Secure; SameSite=Lax` cookies and lets the SPA mirror the CSRF cookie into `X-CSRF-Token` without cross-site credentialed fetches.
 
-## Recovery email alerts
+## Guardian watch for zkSYS (5757)
+
+Pali works independently. For optional email alerts, sign in to Sysnode with
+a verified email. When monitoring is enabled, open **Account → Guardian watch**
+and enter the public address of a deployed account. This watch needs no wallet
+signature or fee. Open **Pali → Guardian** for current recovery requests and actions.
+
+## Legacy smart-account recovery alerts
 
 Open **Account → Recovery alerts**, connect a deployed smart account on a
 supported network, and sign the enrollment message in the wallet. Alerts go to

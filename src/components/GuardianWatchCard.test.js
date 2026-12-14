@@ -53,6 +53,8 @@ test('opt-in sends only the public account and label, then shows catch-up', asyn
   render(<GuardianWatchCard />);
   fireEvent.click(await screen.findByLabelText('Expand Guardian watch'));
   expect(screen.queryByText('Checking chain history')).toBeNull();
+  expect(screen.getByText(/Pali works without Sysnode/)).toBeVisible();
+  expect(screen.getByLabelText(/Deployed zkSYS/)).toHaveAccessibleDescription(/public address.*verified Sysnode email/);
   expect(screen.getByText(/links it to your verified Sysnode email/)).toBeVisible();
   expect(screen.getByText(/never asks for keys, signatures or fees/)).toBeVisible();
   expect(screen.getByText(/never sends payments or freezes/)).toBeVisible();
@@ -73,11 +75,14 @@ test('opt-in sends only the public account and label, then shows catch-up', asyn
 test('renders request and timing with separate units and never claims stale status is active', async () => {
   render(<GuardianWatchCard />);
   await screen.findByText('Monitoring active');
-  expect(screen.getByText(/Block 991/)).toHaveTextContent(String(new Date(watch.lastCheckedAt).getFullYear()));
-  expect(screen.getByText(/Ready from/)).toHaveTextContent('2026');
+  expect(screen.getByText(/Block 991/)).toHaveTextContent(new Date(watch.lastCheckedAt).toUTCString().replace('GMT', 'UTC'));
+  expect(screen.getByText('Earliest release Wed, 18 Nov 2026 11:11:40 UTC')).toBeVisible();
   expect(screen.getByText('Protected request queued')).toBeVisible();
   expect(screen.getByText(request)).toBeVisible();
   expect(screen.getByText(/Never approve an unknown request/)).toBeVisible();
+  expect(screen.getByLabelText(/Deployed zkSYS/)).not.toBeVisible();
+  fireEvent.click(screen.getByText('Watch another address'));
+  expect(screen.getByLabelText(/Deployed zkSYS/)).toBeVisible();
   expect(screen.getByText(txHash)).toBeInTheDocument();
   service.guardian.mockRejectedValueOnce({ code: 'network_error' });
   fireEvent.click(button('Refresh watch status'));
@@ -88,6 +93,7 @@ test('renders request and timing with separate units and never claims stale stat
   fireEvent.click(button('Refresh watch status'));
   await screen.findByText(/Chain history changed/);
   expect(screen.getByText('Monitoring delayed')).toBeVisible();
+  expect(screen.getByText(/Check current activity in Pali/)).toBeVisible();
   expect(screen.queryByText(request)).toBeNull();
 });
 
@@ -172,6 +178,7 @@ test('an uncertain enrollment cannot claim a different watch and keeps the enter
   fireEvent.click(button('Watch address'));
   expect(await screen.findByText(address)).toBeVisible();
   expect(screen.queryByRole('status')).toBeNull();
+  expect(screen.getByLabelText(/Deployed zkSYS/)).toBeVisible();
   expect(screen.getByLabelText(/Deployed zkSYS/)).toHaveValue(other);
   expect(button('Refresh watch status')).toBeEnabled();
   expect(service.watchGuardian).toHaveBeenCalledTimes(1);
@@ -184,6 +191,7 @@ test('a session change clears the form and reloads the authenticated account bef
   service.watchGuardian.mockRejectedValueOnce({ code: 'session_changed' });
   const { rerender } = render(<GuardianWatchCard />);
   await screen.findByText(address);
+  fireEvent.click(screen.getByText('Watch another address'));
   enter(/Deployed zkSYS/, address);
   fireEvent.click(button('Watch address'));
   await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
@@ -265,4 +273,38 @@ test('an approval survives a failed execution without implying funds moved', asy
   render(<GuardianWatchCard />);
   await screen.findByText('Request approved, execution failed');
   expect(screen.queryByText('Protected request approved')).not.toBeInTheDocument();
+});
+
+test('recovery and freezes have no inferred completion time, even after refresh', async () => {
+  const show = latest => service.guardian.mockResolvedValue({ ...list, watches: [{ ...watch, latest }] });
+  show({ ...watch.latest, kind: 'recovery' });
+  render(<GuardianWatchCard />);
+  await screen.findByText('Recovery started');
+  expect(screen.getByText(/Start recovery/)).toBeVisible();
+  expect(screen.getByText('Seen Wed, 18 Nov 2026 11:06:40 UTC')).toBeVisible();
+  expect(screen.getByText(/Open Pali → Guardian/)).toBeVisible();
+  expect(screen.queryByText(/Earliest|11:11:40/)).toBeNull();
+  expect(button('Copy proposal hash ' + request)).toBeVisible();
+  show({ ...watch.latest, kind: 'frozen', readyAt: null });
+  fireEvent.click(button('Refresh watch status'));
+  await screen.findByText('This freeze did not start recovery.');
+  expect(button('Copy cleared request hash ' + request)).toBeVisible();
+  expect(screen.queryByText(/Earliest/)).toBeNull();
+  show({ kind: 'frozen', observedAt: watch.latest.observedAt });
+  fireEvent.click(button('Refresh watch status'));
+  await screen.findByText(/at enrollment/);
+  expect(screen.queryByText(/Earliest|did not start/)).toBeNull();
+  expect(screen.queryByText(request)).toBeNull();
+});
+
+test.each([
+  [request, 'Recovery declined and guardian removed'],
+  [null, 'Guardian removed'],
+])('guardian removal with proposal %s', async (proposal, title) => {
+  const latest = { ...watch.latest, kind: 'retired', request: proposal };
+  service.guardian.mockResolvedValue({ ...list, watches: [{ ...watch, latest }] });
+  render(<GuardianWatchCard />);
+  await screen.findByText(title);
+  expect(!!screen.queryByText('Proposal hash')).toBe(!!proposal);
+  expect(screen.queryByText(/Earliest/)).toBeNull();
 });
