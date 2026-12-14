@@ -11,9 +11,8 @@ const EVENTS = {
   queued: 'Protected request queued',
   approved: 'Protected request approved',
   cancelled: 'Protected request canceled',
-  frozen: 'Account frozen',
-  recovery: 'Recovery started',
-  consent: 'Recovery consent recorded',
+  frozen: 'Emergency freeze observed',
+  recovery: 'Recovery requested',
   recovered: 'Account recovered',
   retired: 'Guardian removed',
   reorg: 'Chain history changed. Recheck this account in Pali.',
@@ -39,19 +38,30 @@ const utc = milliseconds => new Date(milliseconds).toUTCString().replace('GMT', 
 
 function LastEvent({ event }) {
   if (!event) return <p className="recovery-note">No events recorded yet. Check spending and recovery in Pali.</p>;
-  const { kind, readyAt } = event;
-  const recovery = ['recovery', 'consent', 'recovered', 'retired'].includes(kind);
+  const { kind, readyAt, freezeUntil, expiresAt, requireSpendingKey } = event;
+  const recovery = ['recovery', 'recovered', 'retired'].includes(kind);
   const hash = kind === 'frozen' ? 'Cleared request hash' : recovery ? 'Proposal hash' : 'Request hash';
-  const title = kind === 'retired' && event.request ? 'Recovery declined and guardian removed' : EVENTS[kind];
+  const title = kind === 'retired' && event.request ? 'Recovery declined and guardian removed' :
+    kind === 'recovered' && event.approved ? 'Recovery approved and completed' : EVENTS[kind];
   return (
     <div className="recovery-operation">
       <strong aria-live="polite">{kind === 'approved' && event.succeeded === false
         ? 'Request approved, execution failed' : title || 'Guardian activity'}</strong>
       <span>Seen {utc(event.observedAt * 1000)}</span>
-      {kind === 'frozen' && <span>{event.txHash ? 'This freeze did not start recovery.' :
-        'Spending was frozen at enrollment.'}</span>}
+      {kind === 'frozen' && <>
+        <span>{event.txHash ? 'This freeze did not start recovery.' : 'Spending was frozen at enrollment.'}</span>
+        {freezeUntil > 0 && <span>Scheduled end {utc(freezeUntil * 1000)}</span>}
+        <span>An emergency freeze lasts up to seven days and does not renew automatically.</span>
+      </>}
       {kind === 'approved' && <span>Check the final outcome in Pali.</span>}
-      {kind === 'recovery' && <span>“Start recovery” freezes spending.</span>}
+      {kind === 'recovery' && <>
+        <span>A recovery request alone does not freeze spending or cancel a payment.</span>
+        {readyAt > 0 && <span>Recovery window opens {utc(readyAt * 1000)}</span>}
+        {expiresAt > 0 && <span>Window closes {utc(expiresAt * 1000)}</span>}
+        {requireSpendingKey != null && <span>{requireSpendingKey
+          ? 'One spending key must approve during the window to complete recovery.'
+          : 'The guardian can complete recovery during the window without a spending key.'}</span>}
+      </>}
       {(recovery || kind === 'frozen') && <span>Open Pali → Guardian to check the current recovery request and available actions.</span>}
       {kind === 'queued' && readyAt > 0 && <span>Earliest release {utc(readyAt * 1000)}</span>}
       {kind === 'queued' && <span>Compare the hash in Pali. Never approve an unknown request.</span>}

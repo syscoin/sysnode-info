@@ -57,7 +57,9 @@ The value is read at build time by both `src/lib/apiClient.js` (authenticated su
 Pali works independently. For optional email alerts, sign in to Sysnode with
 a verified email. When monitoring is enabled, open **Account → Guardian watch**
 and enter the public address of a deployed account. This watch needs no wallet
-signature or fee. Open **Pali → Guardian** for current recovery requests and actions.
+signature or fee. A recovery request leaves spending available unless a guardian
+separately freezes the Protected account. Alert times describe the observed
+event. Open **Pali → Guardian** for the current window and available actions.
 
 ## Legacy smart-account recovery alerts
 

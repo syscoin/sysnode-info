@@ -316,19 +316,21 @@ test('an approval survives a failed execution without implying funds moved', asy
   expect(screen.queryByText('Protected request approved')).not.toBeInTheDocument();
 });
 
-test('recovery and freezes have no inferred completion time, even after refresh', async () => {
+test('proposal and freeze notices show only their observed UTC deadlines', async () => {
   const show = latest => service.guardian.mockResolvedValue({ ...list, watches: [{ ...watch, latest }] });
   show({ ...watch.latest, kind: 'recovery' });
   render(<GuardianWatchCard />);
-  await screen.findByText('Recovery started');
-  expect(screen.getByText(/Start recovery/)).toBeVisible();
+  await screen.findByText('Recovery requested');
+  expect(screen.getByText(/does not freeze spending/)).toBeVisible();
   expect(screen.getByText('Seen Wed, 18 Nov 2026 11:06:40 UTC')).toBeVisible();
   expect(screen.getByText(/Open Pali → Guardian/)).toBeVisible();
-  expect(screen.queryByText(/Earliest|11:11:40/)).toBeNull();
+  expect(screen.getByText('Recovery window opens Wed, 18 Nov 2026 11:11:40 UTC')).toBeVisible();
+  expect(screen.queryByText(/Window closes|must approve|Earliest/)).toBeNull();
   expect(button('Copy proposal hash ' + request)).toBeVisible();
-  show({ ...watch.latest, kind: 'frozen', readyAt: null });
+  show({ ...watch.latest, kind: 'frozen', readyAt: null, freezeUntil: 1795604800 });
   fireEvent.click(button('Refresh watch status'));
   await screen.findByText('This freeze did not start recovery.');
+  expect(screen.getByText('Scheduled end Wed, 25 Nov 2026 11:06:40 UTC')).toBeVisible();
   expect(button('Copy cleared request hash ' + request)).toBeVisible();
   expect(screen.queryByText(/Earliest/)).toBeNull();
   show({ kind: 'frozen', observedAt: watch.latest.observedAt });
@@ -348,4 +350,20 @@ test.each([
   await screen.findByText(title);
   expect(!!screen.queryByText('Proposal hash')).toBe(!!proposal);
   expect(screen.queryByText(/Earliest/)).toBeNull();
+});
+
+test.each([true, false])('recovery enrollment states spending key requirement %s', async required => {
+  const latest = { ...watch.latest, kind: 'recovery', txHash: null, expiresAt: 1795000600,
+    requireSpendingKey: required };
+  service.guardian.mockResolvedValue({ ...list, watches: [{ ...watch, latest }] });
+  render(<GuardianWatchCard />);
+  await screen.findByText('Window closes Wed, 18 Nov 2026 11:16:40 UTC');
+  expect(screen.getByText(required ? /must approve/ : /without a spending key/)).toBeVisible();
+  expect(screen.queryByText(/Emergency freeze|consent/i)).toBeNull();
+  service.guardian.mockResolvedValue({ ...list, watches: [{ ...watch, latest: {
+    ...watch.latest, kind: 'recovered', approved: required,
+  } }] });
+  fireEvent.click(button('Refresh watch status'));
+  await screen.findByText(required ? 'Recovery approved and completed' : 'Account recovered');
+  expect(screen.queryByText(/Recovery window|Window closes/)).toBeNull();
 });
