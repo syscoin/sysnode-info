@@ -50,9 +50,13 @@ test('uses authenticated API methods and never sends wallet keys or an RPC URL',
   await service.challenge(CHAIN, ACCOUNT);
   await service.subscribe('nonce', SIGNATURE, 'Savings');
   await service.remove(1, { oldAuthHash: 'hash', code: '123456' });
+  await service.guardian();
+  await service.watchGuardian(ACCOUNT, 'Savings');
+  await service.disableGuardian('one/two', { oldAuthHash: 'hash' });
   expect(client.get.mock.calls).toEqual([
     ['/api/recovery/chains'],
     ['/api/recovery/subscriptions'],
+    ['/api/recovery/guardian'],
   ]);
   expect(client.post.mock.calls).toEqual([
     ['/api/recovery/challenges', { chainId: CHAIN, account: ACCOUNT }],
@@ -60,6 +64,8 @@ test('uses authenticated API methods and never sends wallet keys or an RPC URL',
       '/api/recovery/subscriptions',
       { challengeId: 'nonce', signature: SIGNATURE, label: 'Savings' },
     ],
+    ['/api/recovery/guardian', { account: ACCOUNT, label: 'Savings' }],
+    ['/api/recovery/guardian/one%2Ftwo/disable', { oldAuthHash: 'hash' }],
   ]);
   expect(client.delete).toHaveBeenCalledWith('/api/recovery/subscriptions/1', {
     data: { oldAuthHash: 'hash', code: '123456' },

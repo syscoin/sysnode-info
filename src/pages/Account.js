@@ -8,6 +8,7 @@ import TwoFactorCard from '../components/TwoFactorCard';
 import NotificationPreferencesCard from '../components/NotificationPreferencesCard';
 import DeleteAccountCard from '../components/DeleteAccountCard';
 import GovernanceActivityLink from '../components/GovernanceActivityLink';
+import GuardianWatchCard from '../components/GuardianWatchCard';
 import RecoveryAlertsCard from '../components/RecoveryAlertsCard';
 import { useAuth } from '../context/AuthContext';
 
@@ -102,6 +103,8 @@ export default function Account() {
           <GovernanceActivityLink />
 
           <RecoveryAlertsCard />
+
+          <GuardianWatchCard />
 
           {/*
            * Settings-style disclosure: heavier forms (Change password,

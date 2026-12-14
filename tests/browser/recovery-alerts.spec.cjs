@@ -117,6 +117,8 @@ async function fixtures(
   );
   await page.route('**/api/recovery/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
+    if (path === '/api/recovery/guardian' && route.request().method() === 'GET')
+      return route.fulfill({ json: { enabled: false, chainId: 5757, watches: [] } });
     if (path === '/api/recovery/chains')
       return route.fulfill({ json: { chains: [CHAIN] } });
     if (
@@ -447,3 +449,34 @@ for (const width of [320, 390]) {
     expect(await page.evaluate(() => window.__walletCalls)).toEqual([]);
   });
 }
+
+test('a 320px Guardian watch needs only an address and separates authorization from failed execution', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width:320, height:640 });
+  await fixtures(page);
+  const submitted=[];
+  await page.route('**/api/recovery/guardian', async (route)=>{
+    if(route.request().method()==='POST'){
+      submitted.push(route.request().postDataJSON());
+      return route.fulfill({json:{ok:true}});
+    }
+    const watches=submitted.length?[{
+      id:3, account:ACCOUNT, label:'Savings', status:'active',
+      lastBlock:313, lastCheckedAt:Date.now(),latest:{
+        kind:'approved', succeeded:false, request:'0x'+'54'.repeat(32),
+        observedAt:1800000000, txHash:'0x'+'98'.repeat(32)
+      }
+    }]:[];
+    return route.fulfill({json:{enabled:true,chainId:5757,watches}});
+  });
+  await page.goto('/account#guardian-watch');
+  const card=page.locator('#guardian-watch');
+  await card.locator('#guardian-address').fill(ACCOUNT);
+  await card.locator('#guardian-label').fill('Savings');
+  await card.getByRole('button',{name:'Watch address'}).click();
+  await expect(card.getByText('Request approved, execution failed')).toBeVisible();
+  expect(submitted).toEqual([{account:ACCOUNT,label:'Savings'}]);
+  const calls=await page.evaluate(()=>window.__walletCalls);
+  expect(calls.filter(x=>/sign|send|requestaccounts/i.test(x.method))).toEqual([]);
+  await noHorizontalOverflow(page);
+  await card.screenshot({path:testInfo.outputPath('guardian-watch-320.png'),style:'.site-header { visibility: hidden !important; }'});
+});

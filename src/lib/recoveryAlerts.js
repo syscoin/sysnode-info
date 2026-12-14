@@ -1,7 +1,19 @@
 import { apiClient } from './apiClient';
 
+const guardianPath = '/api/recovery/guardian';
+
 export function createRecoveryAlertsService(client = apiClient) {
   return {
+    async guardian() {
+      return (await client.get(guardianPath)).data;
+    },
+    async watchGuardian(account, label) {
+      return (await client.post(guardianPath, { account, label })).data;
+    },
+    async disableGuardian(id, credentials) {
+      const path = `${guardianPath}/${encodeURIComponent(id)}/disable`;
+      return (await client.post(path, credentials)).data;
+    },
     async chains() {
       return (await client.get('/api/recovery/chains')).data.chains;
     },
@@ -33,7 +45,7 @@ export function createRecoveryAlertsService(client = apiClient) {
 
 export const recoveryAlertsService = createRecoveryAlertsService();
 
-const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+export const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 
 function walletError(code) {
   return Object.assign(new Error(code), { code });

@@ -1,0 +1,171 @@
+import React, { act } from 'react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import GuardianWatchCard from './GuardianWatchCard';
+import { useAuth } from '../context/AuthContext';
+import { authService } from '../lib/authService';
+import { recoveryAlertsService as service } from '../lib/recoveryAlerts';
+
+jest.mock('../context/AuthContext', () => ({ useAuth: jest.fn() }));
+
+const user = { id: 7, email: 'test@example.test', emailVerified: true };
+const address = '0x' + '12'.repeat(20);
+const request = '0x' + '34'.repeat(32);
+const txHash = '0x' + '56'.repeat(32);
+const watch = {
+  id: 2, label: 'Daily', account: address, status: 'active',
+  lastBlock: 991, lastCheckedAt: Date.now(),
+  latest: { kind: 'queued', observedAt: 1795000000, readyAt: 1795000300, request, txHash },
+};
+const list = { chainId: 5757, enabled: true, watches: [watch] };
+const button = (name) => screen.getByRole('button', { name });
+const enter = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+beforeEach(() => {
+  window.history.replaceState({}, '', '/account#guardian-watch');
+  useAuth.mockReturnValue({ user, handleAuthLost: jest.fn() });
+  jest.spyOn(service, 'guardian').mockResolvedValue(list);
+  jest.spyOn(service, 'watchGuardian').mockResolvedValue({ ok: true });
+  jest.spyOn(service, 'disableGuardian').mockResolvedValue({ ok: true });
+  jest.spyOn(authService, 'deriveStepUpAuthHash').mockResolvedValue('test-hash');
+});
+afterEach(() => jest.restoreAllMocks());
+
+test('requires a verified session and hides disabled, empty monitors', async () => {
+  useAuth.mockReturnValue({ user: null });
+  const { rerender, container } = render(<GuardianWatchCard />);
+  useAuth.mockReturnValue({ user: { ...user, emailVerified: false } });
+  rerender(<GuardianWatchCard />);
+  expect(service.guardian).not.toHaveBeenCalled();
+  useAuth.mockReturnValue({ user });
+  service.guardian.mockResolvedValue({ ...list, enabled: false, watches: [] });
+  await act(async () => rerender(<GuardianWatchCard />));
+  expect(service.guardian).toHaveBeenCalledTimes(1);
+  expect(container).toBeEmptyDOMElement();
+});
+
+test('opt-in sends only the public account and label, then shows catch-up', async () => {
+  service.guardian.mockResolvedValue({ ...list, watches: [] });
+  service.watchGuardian.mockImplementation(async () => {
+    service.guardian.mockResolvedValue({ ...list, watches: [{ ...watch, latest: null, status: 'catching_up' }] });
+    return { ok: true };
+  });
+  window.history.replaceState({}, '', '/account');
+  render(<GuardianWatchCard />);
+  fireEvent.click(await screen.findByLabelText('Expand Guardian watch'));
+  expect(screen.queryByText('Checking chain history')).toBeNull();
+  expect(screen.getByText(/links it to your verified Sysnode email/)).toBeVisible();
+  expect(screen.getByText(/never asks for keys, signatures or fees/)).toBeVisible();
+  expect(screen.getByText(/never sends payments or freezes/)).toBeVisible();
+  enter(/Deployed zkSYS/, '0x' + '0'.repeat(40));
+  fireEvent.click(button('Watch address'));
+  expect(service.watchGuardian).not.toHaveBeenCalled();
+  expect(screen.getByRole('alert')).toHaveTextContent(/public zkSYS address/);
+  enter(/Deployed zkSYS/, ' ' + address + ' ');
+  enter(/Label/, ' Daily ');
+  fireEvent.click(button('Watch address'));
+  expect(await screen.findByText('Checking chain history')).toBeVisible();
+  expect(screen.getByText(/Watch saved/)).toBeVisible();
+  expect(service.watchGuardian.mock.calls).toEqual([[address, 'Daily']]);
+  expect(authService.deriveStepUpAuthHash).not.toHaveBeenCalled();
+  expect(screen.getByLabelText(/Deployed zkSYS/)).toHaveValue('');
+});
+
+test('renders request and timing with separate units and never claims stale status is active', async () => {
+  render(<GuardianWatchCard />);
+  await screen.findByText('Monitoring active');
+  expect(screen.getByText(/Block 991/)).toHaveTextContent(String(new Date(watch.lastCheckedAt).getFullYear()));
+  expect(screen.getByText(/Ready from/)).toHaveTextContent('2026');
+  expect(screen.getByText('Protected payment queued')).toBeVisible();
+  expect(screen.getByText(request)).toBeVisible();
+  expect(screen.getByText(/Never approve an unknown request/)).toBeVisible();
+  expect(screen.getByText(txHash)).toBeInTheDocument();
+  service.guardian.mockRejectedValueOnce({ code: 'network_error' });
+  fireEvent.click(button('Refresh watch status'));
+  await screen.findByText('Monitoring delayed');
+  expect(screen.queryByText('Monitoring active')).toBeNull();
+  expect(button('Watch address')).toBeDisabled();
+  service.guardian.mockResolvedValue({ ...list, watches: [{ ...watch, lastCheckedAt: Date.now() - 61000, latest: { kind: 'reorg', observedAt: 1795000500 } }] });
+  fireEvent.click(button('Refresh watch status'));
+  await screen.findByText(/Chain history changed/);
+  expect(screen.getByText('Monitoring delayed')).toBeVisible();
+  expect(screen.queryByText(request)).toBeNull();
+});
+
+test('disabled monitor with an existing watch still permits password and TOTP confirmation', async () => {
+  service.guardian.mockResolvedValueOnce({ ...list, enabled: false }).mockRejectedValue({ code: 'network_error' });
+  service.disableGuardian.mockRejectedValueOnce({ code: 'totp_required' });
+  render(<GuardianWatchCard />);
+  fireEvent.click(await screen.findByText('Disable watch…'));
+  expect(screen.queryByText('Watch address')).toBeNull();
+  expect(screen.queryByText('Monitoring active')).toBeNull();
+  enter('Current Sysnode password', 'test-only');
+  fireEvent.click(button('Disable watch'));
+  await screen.findByLabelText('Authenticator code');
+  expect(authService.deriveStepUpAuthHash).toHaveBeenCalledWith('test-only', user.email);
+  enter('Authenticator code', '123456');
+  fireEvent.click(button('Disable watch'));
+  await waitFor(() => expect(service.guardian).toHaveBeenCalledTimes(2));
+  expect(screen.queryByText('Guardian watch')).toBeNull();
+  expect(service.disableGuardian.mock.calls).toEqual([
+    [2, { oldAuthHash: 'test-hash' }],
+    [2, { oldAuthHash: 'test-hash', code: '123456' }],
+  ]);
+  expect(screen.queryByText(address)).toBeNull();
+});
+
+test('a new session clears pending step-up credentials before dispatch', async () => {
+  let finish;
+  authService.deriveStepUpAuthHash.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+  const { rerender } = render(<GuardianWatchCard />);
+  fireEvent.click(await screen.findByText('Disable watch…'));
+  enter('Current Sysnode password', 'test-only');
+  fireEvent.click(button('Disable watch'));
+  useAuth.mockReturnValue({ user: { ...user, id: 8 } });
+  service.guardian.mockResolvedValue({ ...list, watches: [] });
+  rerender(<GuardianWatchCard />);
+  await act(async () => finish('test-hash'));
+  expect(service.disableGuardian).not.toHaveBeenCalled();
+  expect(screen.queryByText(address)).toBeNull();
+  expect(screen.getByLabelText(/Deployed zkSYS/)).toHaveValue('');
+});
+
+test('a wrong network cannot enable enrollment and session expiry is handled', async () => {
+  const handleAuthLost = jest.fn();
+  useAuth.mockReturnValue({ user, handleAuthLost });
+  service.guardian.mockResolvedValueOnce({ ...list, chainId: 57057 });
+  render(<GuardianWatchCard />);
+  await screen.findByText(/Watch status unavailable/);
+  expect(screen.queryByText('Watch address')).toBeNull();
+  expect(screen.queryByText(address)).toBeNull();
+  service.guardian.mockRejectedValueOnce({ code: 'unauthorized' });
+  fireEvent.click(button('Refresh watch status'));
+  await waitFor(() => expect(handleAuthLost).toHaveBeenCalled());
+});
+
+test('an older refresh cannot undo a disable or carry the password into another form', async () => {
+  let oldRead;
+  render(<GuardianWatchCard />);
+  await screen.findByText('Monitoring active');
+  service.guardian.mockImplementationOnce(() => new Promise((resolve) => { oldRead = resolve; }))
+    .mockResolvedValue({ ...list, watches: [] });
+  fireEvent.click(button('Refresh watch status'));
+  fireEvent.click(button('Disable watch for ' + address));
+  expect(screen.getByText('Stop watching this address?')).toHaveFocus();
+  enter('Current Sysnode password', 'test-only');
+  fireEvent.click(button('Disable watch'));
+  await screen.findByText(/Watch disabled/);
+  await act(async () => oldRead(list));
+  expect(screen.queryByText('Monitoring active')).toBeNull();
+  expect(screen.getByLabelText(/Deployed zkSYS/)).toHaveValue('');
+  expect(screen.getByLabelText(/Label/)).toHaveValue('');
+  expect(service.disableGuardian).toHaveBeenCalledTimes(1);
+});
+
+test('an approval survives a failed execution without implying funds moved', async () => {
+  service.guardian.mockResolvedValue({ ...list, watches: [{ ...watch, latest: {
+    ...watch.latest, kind: 'approved', succeeded: false, readyAt: null,
+  } }] });
+  render(<GuardianWatchCard />);
+  await screen.findByText('Request approved, execution failed');
+  expect(screen.queryByText('Protected payment approved')).not.toBeInTheDocument();
+});

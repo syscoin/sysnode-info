@@ -43,7 +43,7 @@ const ERROR_COPY = {
   invalid_body: 'Check the supplied details and try again.',
 };
 
-function errorText(error) {
+export function errorText(error) {
   if (error && error.enrollmentMayHaveCompleted)
     return 'Your wallet changed while enrollment was being saved. Refresh the list to check whether alerts were enabled for the original account.';
   if (error && (error.code === 4001 || error.code === 'user_rejected'))
@@ -54,7 +54,7 @@ function errorText(error) {
   );
 }
 
-function datetime(value, milliseconds = false) {
+export function datetime(value, milliseconds = false) {
   if (!Number.isFinite(Number(value)) || Number(value) <= 0)
     return 'Not yet checked';
   return new Date(Number(value) * (milliseconds ? 1 : 1000)).toLocaleString(
@@ -63,7 +63,7 @@ function datetime(value, milliseconds = false) {
   );
 }
 
-function monitoringCopy(status) {
+export function monitoringCopy(status) {
   if (status === 'active')
     return {
       title: 'Monitoring active',
@@ -85,7 +85,7 @@ function monitoringCopy(status) {
   };
 }
 
-function AccountAddress({ address }) {
+export function AccountAddress({ address, label = 'account address' }) {
   const [copied, setCopied] = useState(false);
   async function copy() {
     try {
@@ -102,7 +102,7 @@ function AccountAddress({ address }) {
         type="button"
         className="recovery-copy"
         onClick={copy}
-        aria-label={`Copy account address ${address}`}
+        aria-label={`Copy ${label} ${address}`}
       >
         {copied ? 'Copied' : 'Copy'}
       </button>
