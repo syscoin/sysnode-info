@@ -8,9 +8,9 @@ import PasswordInput from './PasswordInput';
 
 const EVENTS = {
   policy: 'Guardian policy changed',
-  queued: 'Protected payment queued',
-  approved: 'Protected payment approved',
-  cancelled: 'Protected payment canceled',
+  queued: 'Protected request queued',
+  approved: 'Protected request approved',
+  cancelled: 'Protected request canceled',
   frozen: 'Account frozen',
   recovery: 'Recovery requested',
   consent: 'Recovery consent recorded',

@@ -75,7 +75,7 @@ test('renders request and timing with separate units and never claims stale stat
   await screen.findByText('Monitoring active');
   expect(screen.getByText(/Block 991/)).toHaveTextContent(String(new Date(watch.lastCheckedAt).getFullYear()));
   expect(screen.getByText(/Ready from/)).toHaveTextContent('2026');
-  expect(screen.getByText('Protected payment queued')).toBeVisible();
+  expect(screen.getByText('Protected request queued')).toBeVisible();
   expect(screen.getByText(request)).toBeVisible();
   expect(screen.getByText(/Never approve an unknown request/)).toBeVisible();
   expect(screen.getByText(txHash)).toBeInTheDocument();
@@ -161,11 +161,22 @@ test('an older refresh cannot undo a disable or carry the password into another 
   expect(service.disableGuardian).toHaveBeenCalledTimes(1);
 });
 
+test.each([['approved', 'approved'], ['cancelled', 'canceled']])(
+  'a protected policy request can be %s without a payment',
+  async (kind, result) => {
+    const latest = { ...watch.latest, kind, succeeded: true, readyAt: null };
+    service.guardian.mockResolvedValue({ ...list, watches: [{ ...watch, latest }] });
+    render(<GuardianWatchCard />);
+    expect(await screen.findByText('Protected request ' + result)).toBeVisible();
+    expect(screen.getByText(request)).toBeVisible();
+  },
+);
+
 test('an approval survives a failed execution without implying funds moved', async () => {
   service.guardian.mockResolvedValue({ ...list, watches: [{ ...watch, latest: {
     ...watch.latest, kind: 'approved', succeeded: false, readyAt: null,
   } }] });
   render(<GuardianWatchCard />);
   await screen.findByText('Request approved, execution failed');
-  expect(screen.queryByText('Protected payment approved')).not.toBeInTheDocument();
+  expect(screen.queryByText('Protected request approved')).not.toBeInTheDocument();
 });
