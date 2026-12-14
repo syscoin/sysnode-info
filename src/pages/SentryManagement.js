@@ -204,6 +204,9 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
     catch (err) { if (mounted.current) setError(message(err)); }
     finally { locked.current = false; if (mounted.current) setBusy(''); }
   }
+  function isSelected(node) {
+    return selected?.network === node.network && selected?.proTxHash === node.proTxHash;
+  }
   async function select(node) {
     if (locked.current) return;
     invalidateIntent();
@@ -218,7 +221,7 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
     await perform('Removing watch record', async (assertCurrent) => {
       await service.unwatch(node); assertCurrent();
       updateNodes((items) => items.filter((item) => item.network !== node.network || item.proTxHash !== node.proTxHash));
-      if (selected?.network === node.network && selected?.proTxHash === node.proTxHash) { setSelected(null); setContext(null); setPrepared(null); }
+      if (isSelected(node)) { setSelected(null); setContext(null); setPrepared(null); }
     });
   }
   async function linkNode() {
@@ -430,6 +433,7 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
       if (request.operation !== 'register') {
         const value = await service.context(result.network, result.proTxHash); assertCurrent();
         if (value?.node?.proTxHash !== result.proTxHash) throw new Error('node_state_changed');
+        if (!isSelected(result)) { setDraft(INITIAL); setManagementFields({}); }
         setContext(value); setSelected({ network: result.network, proTxHash: result.proTxHash });
         scope = capabilitiesFor(scope, result.network, value.chain);
       }

@@ -184,6 +184,36 @@ test('an older wallet cannot prepare authority management', async () => {
   expect(service.prepare).not.toHaveBeenCalled();
   expect(service.signOperation).not.toHaveBeenCalled();
 });
+test.each([
+  ['cancel review', 'd'.repeat(64)],
+  ['decline connection', 'd'.repeat(64)],
+  ['same node', HASH],
+])('resuming a saved review keeps edits scoped to their node on %s', async (action, other) => {
+  const service = makeService();
+  const saved = { id: 'old', status: 'prepared', network: 'testnet', proTxHash: other, prepared: (await service.prepare()).prepared };
+  service.prepare.mockClear();
+  service.operations.mockResolvedValue([saved]);
+  service.reconcile.mockResolvedValue(saved);
+  service.context.mockResolvedValueOnce(current).mockResolvedValue({ ...current, node: { ...current.node, proTxHash: other } });
+  await editNEVM(service);
+  fireEvent.change(screen.getByLabelText('Operator payout'), { target: { value: 'remove' } });
+  if (action === 'decline connection') service.connectWallet.mockRejectedValueOnce(new Error('User rejected'));
+  fireEvent.click(screen.getByRole('button', { name: 'Resume review' }));
+  if (action !== 'decline connection') fireEvent.click(await screen.findByRole('button', { name: 'Cancel review' }));
+  else expect(await screen.findByRole('alert')).toHaveTextContent('User rejected');
+  expect(service.context).toHaveBeenLastCalledWith('testnet', other);
+  if (other === HASH) {
+    expect(screen.getByLabelText('Operator payout')).toHaveValue('remove');
+    expect(screen.getByLabelText('NEVM address')).toHaveValue('set');
+    return;
+  }
+  expect(screen.getByLabelText('Operator payout')).toHaveValue('keep');
+  expect(screen.getByLabelText('NEVM address')).toHaveValue('keep');
+  fireEvent.click(screen.getByRole('button', { name: 'Prepare update' }));
+  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Choose at least one field'));
+  expect(service.prepare).not.toHaveBeenCalled();
+  expect(service.connectWallet).toHaveBeenCalledTimes(1);
+});
 test('an older wallet cannot resume a saved fee-bearing review', async () => {
   const service = makeService();
   service.walletCapabilities.mockResolvedValue({ operations: ['updateService'] });
