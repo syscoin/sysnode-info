@@ -389,9 +389,10 @@ for (const width of [320, 390]) {
     await expect(
       page.getByText('Recovery canceled or invalidated')
     ).toBeHidden();
-    await page.getByText('How to review in Pali', { exact: true }).click();
+    const recovery = page.locator('#recovery-alerts');
+    await recovery.getByText('How to review this smart account', { exact: true }).click();
     await expect(
-      page.getByText('Disable guardian recovery', { exact: true })
+      recovery.getByText(/To stop an unexpected recovery, use the wallet’s cancellation action/)
     ).toBeVisible();
     await page.locator('#recovery-alerts').screenshot({
       path: testInfo.outputPath(`recovery-pending-${width}.png`),
