@@ -139,9 +139,9 @@ function Watch({ user, handleAuthLost, refreshAuth }) {
   }, [open, data?.watches.length, load]);
 
   useLayoutEffect(() => {
-    if (removing && !data?.watches.some(w => w.id === removing.id && w.account === removing.account))
+    if (removing && (stale || !data?.watches.some(w => w.id === removing.id && w.account === removing.account)))
       select(null);
-  }, [data, removing]);
+  }, [data, removing, stale]);
 
   function select(watch) {
     setRemoving(watch);
@@ -152,7 +152,7 @@ function Watch({ user, handleAuthLost, refreshAuth }) {
 
   async function submit(event) {
     event.preventDefault();
-    if (busy.current || (!removing && (!data?.enabled || stale))) return;
+    if (busy.current || stale || (!removing && !data?.enabled)) return;
     const form = event.currentTarget;
     const values = new FormData(form);
     // A status request started before this edit must never undo its acknowledgment.
@@ -195,7 +195,7 @@ function Watch({ user, handleAuthLost, refreshAuth }) {
     } catch (err) {
       if (request !== generation.current || sessionChanged(err)) return;
       // A failed response may still have committed. Reconcile once without a second POST.
-      if (account && ((!removing && err.code === 'already_subscribed') || err.code === 'network_error' ||
+      if (account && (err.code === (removing ? 'not_found' : 'already_subscribed') || err.code === 'network_error' ||
           err.message === 'invalid_response' || err.status === 408 || err.status >= 500)) {
         const next = await read(request);
         if (!next) return;
@@ -248,8 +248,8 @@ function Watch({ user, handleAuthLost, refreshAuth }) {
       </div>
       {open && (
         <div id="guardian-watch-body" className="auth-card__body">
-          {stale && <p className="auth-alert auth-alert--warning" role="alert">Watch status unavailable. Check your account in Pali.</p>}
-          {data && !data.enabled && <p className="recovery-note">Monitoring is paused. You can still disable a watch.</p>}
+          {stale && <p className="auth-alert auth-alert--warning" role="alert">Watch status unavailable. Refresh before making changes. Check your account in Pali.</p>}
+          {data && !stale && !data.enabled && <p className="recovery-note">Monitoring is paused. You can still disable a watch.</p>}
           {notice && <p className="auth-alert auth-alert--success" role="status">{notice}</p>}
           {(stale || error || data?.watches.length > 0) && <button type="button" className="auth-linklike recovery-refresh"
             disabled={saving} onClick={load}>Refresh watch status</button>}
@@ -273,7 +273,7 @@ function Watch({ user, handleAuthLost, refreshAuth }) {
                 )}
                 <LastEvent key={watch.latest?.txHash} event={watch.latest} />
                 <button type="button" className="auth-linklike recovery-disable"
-                  disabled={saving} onClick={() => select(watch)} aria-label={`Disable watch for ${watch.account}`}>Disable watch…</button>
+                  disabled={saving || stale} onClick={() => select(watch)} aria-label={`Disable watch for ${watch.account}`}>Disable watch…</button>
               </article>
             );
           })}

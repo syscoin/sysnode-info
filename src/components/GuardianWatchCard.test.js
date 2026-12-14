@@ -122,6 +122,7 @@ test('disabled monitor with an existing watch still permits password and TOTP co
 test.each([
   ['network error', { code: 'network_error' }, []],
   ['invalid response', null, []],
+  ['already removed', { status: 404, code: 'not_found' }, []],
   ['replacement watch', { status: 502 }, [{ ...watch, id: 3, label: 'New watch' }]],
 ])('reconciles an uncertain disable once (%s)', async (_, error, watches) => {
   service.guardian.mockResolvedValueOnce(list).mockResolvedValue({ ...list, watches });
@@ -138,6 +139,25 @@ test.each([
   expect(screen.queryByLabelText('Current Sysnode password')).toBeNull();
   expect(service.disableGuardian).toHaveBeenCalledTimes(1);
   expect(service.guardian).toHaveBeenCalledTimes(2);
+});
+
+test('a lost disable and failed status check require a refresh before another change', async () => {
+  service.guardian.mockResolvedValueOnce(list).mockRejectedValueOnce({ code: 'network_error' })
+    .mockResolvedValue({ ...list, watches: [] });
+  service.disableGuardian.mockRejectedValueOnce({ code: 'network_error' });
+  render(<GuardianWatchCard />);
+  fireEvent.click(await screen.findByText('Disable watch…'));
+  enter('Current Sysnode password', 'test-only');
+  fireEvent.click(button('Disable watch'));
+  await screen.findByText(/Watch status unavailable/);
+  expect(screen.queryByLabelText('Current Sysnode password')).toBeNull();
+  expect(button('Disable watch for ' + address)).toBeDisabled();
+  expect(service.guardian).toHaveBeenCalledTimes(2);
+  fireEvent.click(button('Refresh watch status'));
+  await waitFor(() => expect(button('Watch address')).toBeEnabled());
+  expect(screen.queryByText(address)).toBeNull();
+  expect(service.guardian).toHaveBeenCalledTimes(3);
+  expect(service.disableGuardian).toHaveBeenCalledTimes(1);
 });
 
 test('a new session clears pending step-up credentials before dispatch', async () => {
