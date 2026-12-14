@@ -36,6 +36,7 @@ const ERROR_COPY = {
   KEY_REUSE: 'This update reuses a protected key or address. Use separate keys for collateral, ownership, voting, and the operator, and a separate payout address.',
   MISSING_COLLATERAL: 'The registered collateral transaction is unavailable. Restore access to its transaction history before requesting approval.',
   COLLATERAL_MISMATCH: 'The collateral does not match the registered node or the requested update. Verify the collateral before signing.',
+  operator_reward_required: 'Setting an operator payout requires a nonzero operator reward. Keep or remove the current payout.',
   p2mr_payout_inactive: 'P2MR payout addresses become available when PQ preparation starts.',
   p2mr_funding_inactive: 'P2MR fee inputs and change outputs become available when PQ preparation starts.',
   UNSUPPORTED_OPERATION: 'The connected protocol does not support this operation. No legacy fallback was used.',
@@ -274,6 +275,7 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
     await perform('Preparing update', async (assertCurrent) => {
       if (!selectedCaps?.operations.includes('updateService') || !selected) throw new Error('invalid_capabilities');
       if (needsOwnerEnrollment) throw new Error('owner_enrollment_required');
+      if (noOperatorReward && draft.payoutMode === 'set') throw new Error('operator_reward_required');
       const changes = serviceChanges(draft);
       await connectForReview(assertCurrent, selectedCaps);
       const walletCaps = await requireWalletFeeSupport(assertCurrent, 'updateService');
@@ -385,7 +387,7 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
       const fundingOutpoint = selectedFunding ? { txid: normalizeProTxHash(managementFields.collateralTxid), vout: Number(managementFields.collateralVout) } : undefined;
       if (fundingOutpoint && (!Number.isSafeInteger(fundingOutpoint.vout) || fundingOutpoint.vout < 0 || fundingOutpoint.vout > 0xffffffff))
         throw new Error('Enter a valid funding output index.');
-      const funding = await service.fundingIdentity({ capabilities: managementCaps, walletCaps, fundingOutpoint }); assertCurrent();
+      const funding = await service.fundingIdentity({ capabilities: managementCaps, walletCaps, fundingOutpoint, canSelectFunding }); assertCurrent();
       const collateralOutpoint = managementOperation === 'register' && !fundedRegistration
         ? { txid: normalizeProTxHash(managementFields.collateralTxid), vout: Number(managementFields.collateralVout) }
         : undefined;
@@ -450,6 +452,7 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
       setNotice('Registered node linked in Pali. Its public identity and owned collateral are now tracked there.');
     });
   }
+  const noOperatorReward = context?.operatorReward === 0;
   const request = prepared?.prepared;
   const selectedCaps = selected && context?.node?.proTxHash === selected.proTxHash
     ? capabilitiesFor(capabilities, selected.network, context.chain) : null;
@@ -464,7 +467,8 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
   const canRegisterBound = managementOperation === 'register' && pq && capabilities?.boundCollateralRegistration === true;
   const collateralMode = managementOperation !== 'register' ? undefined :
     managementFields.collateralMode || (canFundCollateral ? 'funded' : 'existing');
-  const selectedFunding = canFundCollateral && capabilities.selectedFundingRegistration === true && collateralMode === 'selected';
+  const canSelectFunding = canFundCollateral && capabilities.selectedFundingRegistration === true;
+  const selectedFunding = canSelectFunding && collateralMode === 'selected';
   const boundRegistration = canRegisterBound && collateralMode === 'bound';
   const fundedRegistration = canFundCollateral && (collateralMode === 'funded' || selectedFunding);
   const canRollCollateral = managementOperation === 'updateRegistrar' && managementCaps?.collateralRollover === true &&
@@ -548,7 +552,7 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
               <label>Collateral source<select value={collateralMode} onChange={event => managementChange('collateralMode', event.target.value)} disabled={!!busy}>
                 {canFundCollateral && <option value="funded">Fund &amp; Register</option>}
                 {canRegisterBound && <option value="bound">Register pre-funded owner-bound collateral</option>}
-                {canFundCollateral && capabilities.selectedFundingRegistration && <option value="selected">Use a specific P2MR payment output</option>}
+                {canSelectFunding && <option value="selected">Use a specific P2MR payment output</option>}
                 <option value="existing">Use existing legacy ECDSA collateral</option>
               </select></label>
             </div>}
@@ -628,7 +632,7 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
           {draft.nevmMode === 'remove' && <p className="auth-alert auth-alert--error">This explicitly unregisters the NEVM address. It is not the same as leaving the field unchanged.</p>}
           <label>Service endpoint<select value={draft.serviceMode} onChange={field('serviceMode')} disabled={!!busy}><option value="keep">Keep current endpoint</option><option value="set">Update public IP and port</option></select></label>
           {draft.serviceMode === 'set' && <label>Public IP and port<input value={draft.service} onChange={field('service')} required /></label>}
-          <label>Operator payout<select value={draft.payoutMode} onChange={field('payoutMode')} disabled={!!busy}><option value="keep">Keep current payout</option><option value="set">Update payout address</option><option value="remove">Remove operator payout</option></select></label>
+          <label>Operator payout<select value={draft.payoutMode} onChange={field('payoutMode')} disabled={!!busy}><option value="keep">Keep current payout</option><option value="set" disabled={noOperatorReward}>Update payout address{noOperatorReward && ' (requires a nonzero reward)'}</option><option value="remove">Remove operator payout</option></select></label>
           {draft.payoutMode === 'set' && <label>New payout address<input value={draft.payout} onChange={field('payout')} required /></label>}
           <button className="button button--primary" disabled={!!busy || !selectedCaps?.operations.includes('updateService')}>Prepare update</button>
         </form>}

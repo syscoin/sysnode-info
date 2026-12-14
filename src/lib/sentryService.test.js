@@ -78,6 +78,18 @@ test.each([{ fundingOutpoint: undefined }, { capabilities: { ...capabilities, ne
     await expect(createSentryService({}, wallet).fundingIdentity({ ...nativeOptions, ...override })).rejects.toThrow();
     expect(wallet).not.toHaveBeenCalledWith('sys_getChangeAddress');
 });
+test.each([[false, true], [true, false], [true, true]])(
+  'native HD fee guidance follows the registration form (%s) and Pali support (%s)',
+  async (canSelectFunding, selectedFundingRegistration) => {
+    const wallet = jest.fn().mockResolvedValueOnce([address]).mockResolvedValueOnce(null);
+    const request = createSentryService({}, wallet).fundingIdentity({
+      capabilities, canSelectFunding, walletCaps: { ...nativeOptions.walletCaps, selectedFundingRegistration },
+    });
+    await expect(request).rejects.toThrow(canSelectFunding && selectedFundingRegistration
+      ? /Use a specific P2MR payment output/ : /Choose a supported fee account/);
+    expect(wallet).not.toHaveBeenCalledWith('sys_getChangeAddress');
+  }
+);
 test('native funding rejects a reused receive child for change', async () => {
   const wallet = jest.fn().mockResolvedValueOnce([address]).mockResolvedValueOnce(null)
     .mockResolvedValueOnce({ address }).mockResolvedValueOnce(address);

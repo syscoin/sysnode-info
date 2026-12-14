@@ -152,8 +152,11 @@ When contributing:
 
 `/nodes` manages public watch records by `(network, proTxHash)`. It does not reuse
 the voting vault as node-administration authority. Operator, owner and collateral
-authorizations stay in Pali. The connected account's public XPUB and change
-address are shared with the backend to construct the fee transaction.
+authorizations stay in Pali. For fees the backend receives the account's
+public XPUB or funding address, plus a change address. A native HD payment
+account can fund new collateral through **Use a specific P2MR payment output**
+when the network and wallet support it. For updates or revocation, choose
+a supported fee account in Pali.
 
 Use **Import nodes** for either a reviewed batch of up to 20 public ProTx IDs or
 the existing encrypted browser voting-key import. Every invalid, duplicate or

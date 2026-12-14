@@ -45,6 +45,47 @@ async function editNEVM(service) {
   fireEvent.change(screen.getByLabelText('NEVM address'), { target: { value: 'set' } });
   fireEvent.change(screen.getByLabelText('New NEVM address'), { target: { value: `0x${'12'.repeat(20)}` } });
 }
+test('zero operator reward blocks a new payout before wallet access', async () => {
+  const service = makeService();
+  service.context.mockResolvedValue({ ...current, operatorReward: 0 });
+  await editNEVM(service);
+  expect(screen.getByRole('option', { name: /Update payout address/ })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('Operator payout'), { target: { value: 'set' } });
+  fireEvent.change(screen.getByLabelText('New payout address'), { target: { value: 'payee' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Prepare update' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent(/nonzero operator reward/);
+  expect(service.connectWallet).not.toHaveBeenCalled();
+  expect(service.fundingIdentity).not.toHaveBeenCalled();
+  expect(service.prepare).not.toHaveBeenCalled();
+});
+
+test.each([[0, 'keep', undefined], [0, 'remove', ''], [0.29, 'set', 'payee']])(
+  'operator reward %s permits %s', async (operatorReward, mode, address) => {
+    const service = makeService();
+    service.context.mockResolvedValue({ ...current, operatorReward });
+    await editNEVM(service);
+    const select = screen.getByLabelText('Operator payout');
+    expect(select.querySelector(`option[value="${mode}"]`)).toBeEnabled();
+    fireEvent.change(select, { target: { value: mode } });
+    if (address) fireEvent.change(screen.getByLabelText('New payout address'), { target: { value: address } });
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare update' }));
+    await screen.findByRole('button', { name: 'Review and sign in Pali' });
+    expect(service.prepare.mock.calls[0][0].changes.operatorPayoutAddress).toBe(address);
+  }
+);
+
+test('explains an authoritative payout rejection when the reward is unknown', async () => {
+  const service = makeService();
+  service.prepare.mockRejectedValue({ code: 'operator_reward_required' });
+  await editNEVM(service);
+  expect(screen.getByRole('option', { name: /Update payout address/ })).toBeEnabled();
+  fireEvent.change(screen.getByLabelText('Operator payout'), { target: { value: 'set' } });
+  fireEvent.change(screen.getByLabelText('New payout address'), { target: { value: 'payee' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Prepare update' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent(/nonzero operator reward/);
+  expect(service.signOperation).not.toHaveBeenCalled();
+});
+
 test('initial wallet connection is not treated as a change to an already-approved account', async () => {
   const handlers = {};
   window.pali = { request: jest.fn(), on: (event, callback) => { handlers[event] = callback; }, removeListener: jest.fn() };

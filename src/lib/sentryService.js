@@ -71,13 +71,15 @@ export function createSentryService(client = apiClient, walletRequest = paliRequ
     submit: (id, signedPsbt) => client.post(`${BASE}/operations/${id}/submit`, { signedPsbt }).then(response),
     retry: (id) => client.post(`${BASE}/operations/${id}/retry`, {}).then(response),
     reconcile: (id) => client.get(`${BASE}/operations/${id}`).then(response),
-    async fundingIdentity({ capabilities, walletCaps, fundingOutpoint } = {}) {
+    async fundingIdentity({ capabilities, walletCaps, fundingOutpoint, canSelectFunding } = {}) {
       const accounts = await walletRequest('sys_requestAccounts');
       const xpub = await walletRequest('sys_getPublicKey');
       const unsupported = 'Pali did not grant a funding key for this account. Choose a supported fee account.';
       const nativeNetwork = activeShrincsNetwork(capabilities);
       if (xpub === null && walletCaps?.nativeFunding === 'p2mr-address-v1' &&
           Array.isArray(walletCaps.schemes) && walletCaps.schemes.includes(SHRINCS_OWNER_SCHEME) && nativeNetwork) {
+        if (!fundingOutpoint && (!canSelectFunding || walletCaps.selectedFundingRegistration !== true))
+          throw new Error(unsupported);
         if (!fundingOutpoint || !HASH.test(fundingOutpoint.txid) || !Number.isSafeInteger(fundingOutpoint.vout) ||
             fundingOutpoint.vout < 0 || fundingOutpoint.vout > 0xffffffff)
           throw new Error('Select one confirmed funding output for this native HD fee account under Advanced collateral options → Use a specific P2MR payment output.');
