@@ -50,7 +50,7 @@ export function buildPaliVoteRequest(capabilities, context, proposalHash, outcom
 
 export function requireWalletVotingCapability(value, era) {
   const vote = value?.governanceVote;
-  const scheme = era === 'pq-v4' ? 'slh-dsa-shake-128s' : 'secp256k1';
+  const scheme = era === 'pq-v4' ? 'shrincs-sha256' : 'secp256k1';
   const supported = vote?.schemes ?? [vote?.scheme];
   if (!Array.isArray(supported) || !supported.includes(scheme) || value.governanceVote.signal !== 'funding' || !Number.isSafeInteger(value.governanceVote.maxNodes) || value.governanceVote.maxNodes < PALI_VOTE_LIMIT) invalid('pali_voting_unavailable');
 }

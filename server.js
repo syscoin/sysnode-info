@@ -49,7 +49,8 @@ const SECURITY_HEADERS = {
     "base-uri 'none'",
     "object-src 'none'",
     "frame-ancestors 'none'",
-    "script-src 'self'",
+    // The bundled SHRINCS vote verifier compiles WASM. Keep JavaScript eval disabled.
+    "script-src 'self' 'wasm-unsafe-eval'",
     `connect-src ${connectSrc.join(' ')}`,
     ...(walletConnectProjectId ? [`frame-src ${walletConnectVerify.join(' ')}`] : []),
     "img-src 'self' data: https://coin-images.coingecko.com",

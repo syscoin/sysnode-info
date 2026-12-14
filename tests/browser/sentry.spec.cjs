@@ -31,7 +31,7 @@ async function fixtures(page, { nativeAccount = false, nativeActive = false, nat
         if (method === 'sys_getPublicKey') return nativeAccount ? null : 'vpub-test-fixture';
         if (method === 'sys_getAccount') return { address: nativeTestnet?.receive };
         if (method === 'sys_getChangeAddress') return nativeTestnet?.change || 'tsys-change-fixture';
-        if (method === 'sys_getSentryCapabilities') return { operations: ['updateService', 'revoke', ...(funded ? ['register'] : [])], feeSigning, fundedRegistration: funded, ...(nativeTestnet && { nativeFunding: 'p2mr-address-v1', selectedFundingRegistration: true, schemes: ['shrincs-sha256'] }) };
+        if (method === 'sys_getSentryCapabilities') return { operations: ['updateService', 'revoke', ...(funded ? ['register'] : [])], feeSigning, fundedRegistration: funded, ...(funded && { schemes: ['shrincs-sha256'] }), ...(nativeTestnet && { nativeFunding: 'p2mr-address-v1', selectedFundingRegistration: true }) };
         if (method === 'sys_signSentryOperation') return { transactionHex: 'operator-authorized' };
         if (method === 'sys_sign') {
           if (expiredFeeGrant && feeAttempts++ === 0) throw new Error('SENTRY_FEE_AUTHORIZATION_REQUIRED: expired or missing');
@@ -47,7 +47,7 @@ async function fixtures(page, { nativeAccount = false, nativeActive = false, nat
   await page.route('**/api/sentry/v1/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     const method = route.request().method();
-    if (path.endsWith('/capabilities')) return route.fulfill({ json: { version: 1, network, chain, shrincsPaymentActive: nativeActive, operations: ['updateService', 'revoke', ...(funded ? ['register'] : [])], fundedRegistration: funded, selectedFundingRegistration: !!nativeTestnet } });
+    if (path.endsWith('/capabilities')) return route.fulfill({ json: { version: 1, network, chain, shrincsPaymentActive: nativeActive || funded, allowShrincsOwner: funded, schemes: funded ? ['shrincs-sha256'] : [], operations: ['updateService', 'revoke', ...(funded ? ['register'] : [])], fundedRegistration: funded, selectedFundingRegistration: !!nativeTestnet } });
     if (path.endsWith('/nodes')) return route.fulfill({ json: [{ network, proTxHash: HASH, label: 'My Sentry node' }] });
     if (path.endsWith('/context')) return route.fulfill({ json: { chain, node: { proTxHash: HASH, operatorPublicKey: 'b'.repeat(96), service: recovery ? '[::]:0' : '1.2.3.4:18369', nevmAddress: '', poseBanHeight: recovery ? 10 : -1 } } });
     if (path.endsWith('/operations') && method === 'GET') return route.fulfill({ json: operations });
@@ -326,6 +326,7 @@ test('Pali setup link opens Fund & Register with one public cold descriptor at 3
   expect(fixture.preparations()).toHaveLength(1);
   const [request] = fixture.preparations();
   await expect(page.getByText('Network fee (satoshis)', { exact: true })).toBeVisible();
+  expect(request.changes.ownerLeafVersion).toBe(0xc6);
   expect(request.changes.collateralAddress).toBe(address);
   expect(request.changes.collateralKeyCommitment).toBe(key);
   expect(request).not.toHaveProperty('collateralDescriptor');

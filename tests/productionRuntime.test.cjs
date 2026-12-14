@@ -46,6 +46,7 @@ for (const projectId of [null, 'bad.example', 'ab'.repeat(16)]) test(`production
     assert.equal(response.status, 200);
     assert.match(await response.text(), /Static runtime fixture/);
     const csp = response.headers.get('content-security-policy');
+    assert.match(csp, /script-src 'self' 'wasm-unsafe-eval'(;|$)/);
     const enabled = projectId?.length === 32;
     if (enabled) {
       assert.match(csp, /connect-src 'self' wss:\/\/relay\.walletconnect\.org https:\/\/relay\.walletconnect\.org/);
