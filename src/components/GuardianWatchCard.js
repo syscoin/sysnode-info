@@ -170,6 +170,7 @@ function Watch({ user, handleAuthLost, refreshAuth }) {
         );
         if (request !== generation.current) return;
         const code = values.get('code');
+        account = removing.account;
         result = await service.disableGuardian(user, removing.id, {
           oldAuthHash, ...(code ? { code } : {}),
         });
@@ -194,11 +195,17 @@ function Watch({ user, handleAuthLost, refreshAuth }) {
     } catch (err) {
       if (request !== generation.current || sessionChanged(err)) return;
       // A failed response may still have committed. Reconcile once without a second POST.
-      if (account && (err.code === 'already_subscribed' || err.code === 'network_error' ||
+      if (account && ((!removing && err.code === 'already_subscribed') || err.code === 'network_error' ||
           err.message === 'invalid_response' || err.status === 408 || err.status >= 500)) {
         const next = await read(request);
         if (!next) return;
-        if (next.watches.some(w => w.account?.toLowerCase() === account.toLowerCase())) {
+        const watched = next.watches.some(w => w.account?.toLowerCase() === account.toLowerCase());
+        if (removing && !watched) {
+          setRemoving(null);
+          setNotice('This address is no longer on your watch list.');
+          return;
+        }
+        if (!removing && watched) {
           form.reset();
           setNotice('This address is on your watch list.');
           return;

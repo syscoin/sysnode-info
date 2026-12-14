@@ -119,6 +119,27 @@ test('disabled monitor with an existing watch still permits password and TOTP co
   expect(screen.queryByText(address)).toBeNull();
 });
 
+test.each([
+  ['network error', { code: 'network_error' }, []],
+  ['invalid response', null, []],
+  ['replacement watch', { status: 502 }, [{ ...watch, id: 3, label: 'New watch' }]],
+])('reconciles an uncertain disable once (%s)', async (_, error, watches) => {
+  service.guardian.mockResolvedValueOnce(list).mockResolvedValue({ ...list, watches });
+  if (error) service.disableGuardian.mockRejectedValueOnce(error);
+  else service.disableGuardian.mockResolvedValueOnce(null);
+  render(<GuardianWatchCard />);
+  fireEvent.click(await screen.findByText('Disable watch…'));
+  enter('Current Sysnode password', 'test-only');
+  fireEvent.click(button('Disable watch'));
+  const removed = 'This address is no longer on your watch list.';
+  expect(await screen.findByText(watches.length ? 'New watch' : removed)).toBeVisible();
+  if (watches.length) expect(screen.queryByText(removed)).toBeNull();
+  else expect(screen.queryByText(address)).toBeNull();
+  expect(screen.queryByLabelText('Current Sysnode password')).toBeNull();
+  expect(service.disableGuardian).toHaveBeenCalledTimes(1);
+  expect(service.guardian).toHaveBeenCalledTimes(2);
+});
+
 test('a new session clears pending step-up credentials before dispatch', async () => {
   let finish;
   authService.deriveStepUpAuthHash.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
