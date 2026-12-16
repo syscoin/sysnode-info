@@ -1,5 +1,22 @@
 import { sentryP2MRAddress } from '@sidhujag/sysweb3-sentry';
 import { createSentryService, ownerSuiteChanges, serviceChanges, normalizeProTxHash, supportsShrincsOwner } from './sentryService';
+test('uses the server review lifetime on all reads, even with a different device clock', async () => {
+  const timer = jest.spyOn(Date, 'now').mockReturnValue(12345);
+  try {
+    const row = { id: 'one', status: 'prepared', reviewRemainingMs: 323, createdAt: 9999999 };
+    const expired = { id: 'two', status: 'expired' };
+    const client = {
+      get: jest.fn().mockResolvedValueOnce({ data: [row, expired] }).mockResolvedValueOnce({ data: row }),
+      post: jest.fn().mockResolvedValueOnce({ data: row }),
+    };
+    const service = createSentryService(client);
+    expect(await service.operations()).toEqual([{ ...row, reviewUntil: 12668 }, expired]);
+    expect(await service.reconcile('one')).toMatchObject({ reviewUntil: 12668 });
+    expect(await service.prepare({})).toMatchObject({ reviewUntil: 12668 });
+  } finally {
+    timer.mockRestore();
+  }
+});
 test('NEVM omission preserves registration, blank set is not implicit removal', () => {
   expect(serviceChanges({ nevmMode: 'keep', serviceMode: 'set', service: '1.2.3.4:8369' })).toEqual({ service: '1.2.3.4:8369' });
   expect(serviceChanges({ nevmMode: 'remove' })).toEqual({ nevmAddress: '' });

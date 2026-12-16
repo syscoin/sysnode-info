@@ -2,6 +2,7 @@ import React from 'react';
 import { boundCollateralP2MRRoot, sentryCollateralRootFromCommitment, sentryP2MRAddress } from '@sidhujag/sysweb3-sentry';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import SentryManagement from './SentryManagement';
+import { createSentryService } from '../lib/sentryService';
 import { MemoryRouter } from 'react-router-dom';
 
 jest.mock('../context/AuthContext', () => ({ useAuth: () => ({ user: { id: 'test', email: 'test@example.invalid' }, isAuthenticated: true }) }));
@@ -235,7 +236,7 @@ test('two local approvals precede exactly one backend publication', async () => 
   await waitFor(() => expect(service.submit).toHaveBeenCalledTimes(1));
   expect(service.signOperation).toHaveBeenCalledTimes(1);
   expect(service.authorize).toHaveBeenCalledWith('op1', { transactionHex: 'authorized' });
-  expect(service.signFees).toHaveBeenCalledWith({ psbt: 'unsigned' });
+  expect(service.signFees).toHaveBeenCalledWith({ psbt: 'unsigned' }, expect.any(Function));
 });
 test('rejected operator approval never signs fees or broadcasts', async () => {
   const service = makeService(); service.signOperation.mockRejectedValue(new Error('User rejected'));
@@ -243,6 +244,30 @@ test('rejected operator approval never signs fees or broadcasts', async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'Review and sign in Pali' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('User rejected');
   expect(service.signFees).not.toHaveBeenCalled(); expect(service.submit).not.toHaveBeenCalled();
+});
+test.each(['revoked', 'missing', 'active'])('service recovery uses the current PQ operator state (%s)', async (state) => {
+  const service = makeService();
+  const chain = { ...current.chain, era: 'pq-v4' };
+  service.capabilities.mockResolvedValue({ version: 1, network: 'testnet', chain,
+    operations: ['updateService', 'registerOperator', 'rotateOperator', 'revoke'] });
+  service.context.mockResolvedValue({ ...current, chain, node: { ...current.node,
+    poseBanHeight: 10, pqOwnerRecord: { keyVersion: 1 },
+    pqRecord: state === 'missing' ? undefined : { keyVersion: 1 }, operatorRevoked: state === 'revoked',
+  } });
+  render(<MemoryRouter><SentryManagement service={service} /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: /My test node/ }));
+  await screen.findByRole('button', { name: 'Link node to Pali' });
+  expect(!!screen.queryByText(/Operator public key .revoked./i)).toBe(state === 'revoked');
+  const active = state === 'active';
+  expect(!!screen.queryByText(/Set its public IP and port/)).toBe(active);
+  expect(!!screen.queryByText(/Choose “Enroll or recover a PQ operator”/)).toBe(!active);
+  expect(!!screen.queryByRole('button', { name: 'Prepare update' })).toBe(active);
+  fireEvent.click(screen.getByText('Set up or manage a Sentry'));
+  fireEvent.click(screen.getByText('Advanced registration and node actions'));
+  expect(screen.getByRole('option', { name: 'Enroll or recover a PQ operator' })).toBeEnabled();
+  expect(screen.getByRole('option', { name: 'Revoke operator' }).disabled).toBe(!active);
+  expect(screen.getByRole('option', { name: 'Rotate an active PQ operator' }).disabled).toBe(!active);
+  expect(service.connectWallet).not.toHaveBeenCalled();
 });
 test('operator-reset nodes explain service recovery before NEVM changes', async () => {
   const service = makeService();
@@ -273,6 +298,12 @@ test.each(['accountsChanged', 'chainChanged'])('wallet %s during operator approv
 });
 test.each(['first authority', 'next authority', 'fee approval'])('fee capability is rechecked before %s without submitting', async (stage) => {
   const service = makeService();
+  // Exercise the real capability-to-sign boundary, including the last await.
+  const feeWallet = jest.fn(method => {
+    if (method === 'sys_getSentryCapabilities') return service.walletCapabilities();
+    throw new Error('unexpected wallet prompt');
+  });
+  service.signFees = createSentryService({}, feeWallet).signFees;
   await editNEVM(service);
   fireEvent.click(screen.getByRole('button', { name: 'Prepare update' }));
   const sign = await screen.findByRole('button', { name: 'Review and sign in Pali' });
@@ -288,10 +319,135 @@ test.each(['first authority', 'next authority', 'fee approval'])('fee capability
   fireEvent.click(sign);
   expect(await screen.findByRole('alert')).toHaveTextContent('Update Pali before preparing or signing a Sentry transaction');
   expect(service.signOperation).toHaveBeenCalledTimes(stage === 'first authority' ? 0 : 1);
-  expect(service.signFees).not.toHaveBeenCalled();
+  expect(feeWallet.mock.calls.map(args => args[0])).toEqual(stage === 'fee approval' ? ['sys_getSentryCapabilities'] : []);
   expect(service.submit).not.toHaveBeenCalled();
   expect(screen.getByRole('button', { name: 'Review and sign in Pali' })).toBeEnabled();
 });
+test('a saved review expiring during reconciliation stops before connecting Pali', async () => {
+  const service = makeService();
+  const saved = { id: 'op1', network: node.network, proTxHash: HASH, status: 'prepared' };
+  service.operations.mockResolvedValue([saved]);
+  service.reconcile.mockResolvedValue({ ...saved, status: 'expired', prepared: (await service.prepare()).prepared });
+  render(<MemoryRouter><SentryManagement service={service} /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Resume review' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('This review expired');
+  expect(screen.queryByRole('button', { name: 'Resume review' })).not.toBeInTheDocument();
+  expect(service.context).not.toHaveBeenCalled();
+  expect(service.connectWallet).not.toHaveBeenCalled();
+});
+
+test('an open history retires only expired reviews and preserves identical transaction retry', async () => {
+  jest.useFakeTimers();
+  try {
+    const service = makeService();
+    const row = { network: node.network, status: 'prepared' };
+    service.operations.mockResolvedValue([
+      { ...row, id: 'first', reviewUntil: Date.now() + 5000 },
+      { ...row, id: 'second', reviewUntil: Date.now() + 9000 },
+      { ...row, id: 'sent', status: 'submitted' },
+    ]);
+    render(<MemoryRouter><SentryManagement service={service} /></MemoryRouter>);
+    expect(await screen.findAllByRole('button', { name: 'Resume review' })).toHaveLength(2);
+    act(() => jest.advanceTimersByTime(5001));
+    expect(screen.queryAllByRole('button', { name: 'Resume review' })).toHaveLength(1);
+    act(() => jest.advanceTimersByTime(4000));
+    expect(screen.queryAllByRole('button', { name: 'Resume review' })).toHaveLength(0);
+    expect(screen.getAllByText('expired')).toHaveLength(2);
+    expect(screen.getByRole('button', { name: 'Retry identical transaction' })).toBeEnabled();
+    expect(service.operations).toHaveBeenCalledTimes(1);
+    expect(service.connectWallet).not.toHaveBeenCalled();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test.each(['before approval', 'between roles', 'before fees'])('a review expiring %s stops further wallet prompts', async (phase) => {
+  const service = makeService();
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(1000);
+  try {
+    service.prepare.mockResolvedValue({ ...await service.prepare(), status: 'prepared', reviewUntil: 2000 });
+    await editNEVM(service);
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare update' }));
+    const sign = await screen.findByRole('button', { name: 'Review and sign in Pali' });
+    if (phase === 'before approval') clock.mockReturnValue(2001);
+    if (phase === 'between roles') service.signOperation.mockImplementationOnce(async () => {
+      clock.mockReturnValue(2001);
+      return { transactionHex: 'partial', complete: false };
+    });
+    if (phase === 'before fees') service.authorize.mockImplementationOnce(async () => {
+      clock.mockReturnValue(2001);
+      return { psbt: 'approved' };
+    });
+    fireEvent.click(sign);
+    expect(await screen.findByRole('alert')).toHaveTextContent('This review expired');
+    expect(service.signOperation).toHaveBeenCalledTimes(phase === 'before approval' ? 0 : 1);
+    expect(service.signFees).not.toHaveBeenCalled();
+    expect(service.submit).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Review and sign in Pali' })).not.toBeInTheDocument();
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test.each(['expired', 'changed', 'active'])('one final capability check before the fee prompt (%s)', async state => {
+  const service = makeService();
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(1000);
+  try {
+    const wallet = jest.fn(async method => {
+      if (method === 'sys_sign') return { psbt: 'signed' };
+      if (state === 'expired') clock.mockReturnValue(2001);
+      return { feeSigning: FEE_SIGNING, operations: state === 'changed' ? [] : ['updateService'] };
+    });
+    const real = createSentryService({}, wallet);
+    service.signFees = real.signFees;
+    service.prepare.mockResolvedValue({ ...await service.prepare(), status: 'prepared', reviewUntil: 2000 });
+    service.authorize.mockImplementationOnce(async () => {
+      service.walletCapabilities = real.walletCapabilities;
+      return { psbt: { psbt: 'unsigned' } };
+    });
+    await editNEVM(service);
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare update' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Review and sign in Pali' }));
+    if (state === 'active') await waitFor(() => expect(service.submit).toHaveBeenCalledTimes(1));
+    else {
+      expect(await screen.findByRole('alert')).toHaveTextContent(state === 'expired' ? 'This review expired' : 'Update Pali');
+      expect(service.submit).not.toHaveBeenCalled();
+    }
+    expect(wallet.mock.calls.map(args => args[0])).toEqual(state === 'active'
+      ? ['sys_getSentryCapabilities', 'sys_sign'] : ['sys_getSentryCapabilities']);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test.each(['authorize', 'submit'])('server expiry at %s retires the review without reporting an unknown broadcast', async stage => {
+  const service = makeService();
+  service[stage].mockRejectedValueOnce(Object.assign(new Error('operation_expired'), { status: 409, code: 'operation_expired' }));
+  await editNEVM(service);
+  fireEvent.click(screen.getByRole('button', { name: 'Prepare update' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Review and sign in Pali' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('This review expired');
+  expect(screen.queryByRole('button', { name: 'Review and sign in Pali' })).not.toBeInTheDocument();
+  expect(screen.queryByText(/submission unknown/i)).not.toBeInTheDocument();
+  expect(service.submit).toHaveBeenCalledTimes(stage === 'submit' ? 1 : 0);
+  expect(service.retry).not.toHaveBeenCalled();
+});
+
+test('Check status closes the matching open review when the server reports expiry', async () => {
+  const service = makeService();
+  const saved = { ...await service.prepare(), status: 'prepared', network: 'testnet', proTxHash: HASH };
+  service.operations.mockResolvedValue([saved]);
+  service.reconcile.mockResolvedValueOnce(saved).mockResolvedValueOnce({ ...saved, status: 'expired' });
+  render(<MemoryRouter><SentryManagement service={service} /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Resume review' }));
+  await screen.findByRole('button', { name: 'Review and sign in Pali' });
+  fireEvent.click(screen.getByRole('button', { name: 'Check status' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('This review expired');
+  expect(screen.queryByRole('button', { name: 'Review and sign in Pali' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Resume review' })).not.toBeInTheDocument();
+  expect(service.signOperation).not.toHaveBeenCalled();
+});
+
 test('an expired fee grant retries the saved operation through fresh authority approval without rebuilding', async () => {
   const service = makeService();
   service.signFees.mockRejectedValueOnce(Object.assign(new Error('SENTRY_FEE_AUTHORIZATION_REQUIRED: expired or missing'), { code: 'pali_request_failed' }));

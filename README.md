@@ -167,6 +167,12 @@ account can fund new collateral through **Use a specific P2MR payment output**
 when the network and wallet support it. For updates or revocation, choose
 a supported fee account in Pali.
 
+If the PQ operator is missing or revoked, choose **Enroll or recover a PQ operator**
+before updating the service. Unsigned reviews expire after 15 minutes. If a review
+expires, prepare a new one. If you lose the connection during submission, use
+**Operation history** and **Check status** first. An existing transaction in the
+mempool appears as submitted and needs no new signature.
+
 Use **Import nodes** for either a reviewed batch of up to 20 public ProTx IDs or
 the existing encrypted browser voting-key import. Every invalid, duplicate or
 excess line is reported. Existing watch labels are preserved; imports never grant

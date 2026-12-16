@@ -57,20 +57,26 @@ export const SENTRY_OPERATIONS = [
 ];
 
 function response(data) { return data.data; }
+// Anchor the remaining review window locally. The phone and server clocks
+// need not agree, and the server still has the final say on submission.
+function reviewTime(row) {
+  return row.status === 'prepared' && Number.isSafeInteger(row.reviewRemainingMs)
+    ? { ...row, reviewUntil: Date.now() + row.reviewRemainingMs } : row;
+}
 export function createSentryService(client = apiClient, walletRequest = paliRequest) {
   return {
     capabilities: () => client.get(`${BASE}/capabilities`).then(response),
     nodes: () => client.get(`${BASE}/nodes`).then(response),
-    operations: () => client.get(`${BASE}/operations`).then(response),
+    operations: () => client.get(`${BASE}/operations`).then(response).then(rows => rows.map(reviewTime)),
     context: (network, proTxHash) => client.get(`${BASE}/context`, { params: { network, proTxHash } }).then(response),
     votingContext: (network, proposalHash, proTxHashes) => client.get(`${BASE}/voting-context`, { params: { network, proposalHash, proTxHashes: proTxHashes.join(',') } }).then(response),
     watch: (node) => client.post(`${BASE}/nodes`, node).then(response),
     unwatch: (node) => client.delete(`${BASE}/nodes/${node.network}/${node.proTxHash}`).then(response),
-    prepare: (body) => client.post(`${BASE}/operations`, body).then(response),
+    prepare: (body) => client.post(`${BASE}/operations`, body).then(response).then(reviewTime),
     authorize: (id, authorization) => client.post(`${BASE}/operations/${id}/authorize`, { authorization }).then(response),
     submit: (id, signedPsbt) => client.post(`${BASE}/operations/${id}/submit`, { signedPsbt }).then(response),
     retry: (id) => client.post(`${BASE}/operations/${id}/retry`, {}).then(response),
-    reconcile: (id) => client.get(`${BASE}/operations/${id}`).then(response),
+    reconcile: (id) => client.get(`${BASE}/operations/${id}`).then(response).then(reviewTime),
     async fundingIdentity({ capabilities, walletCaps, fundingOutpoint, canSelectFunding } = {}) {
       const accounts = await walletRequest('sys_requestAccounts');
       const xpub = await walletRequest('sys_getPublicKey');
@@ -113,8 +119,12 @@ export function createSentryService(client = apiClient, walletRequest = paliRequ
       await walletRequest('sys_requestAccounts');
       return walletRequest('sys_linkSentryNode', [{ version: 1, proTxHash: normalizeProTxHash(proTxHash), genesisHash }]);
     },
-    async signFees(psbt) {
-      assertSentryFeeSigning(await walletRequest('sys_getSentryCapabilities'));
+    async signFees(psbt, beforeSign) {
+      const caps = await walletRequest('sys_getSentryCapabilities');
+      assertSentryFeeSigning(caps);
+      // Use the same reply for the operation checks and recheck the review
+      // window synchronously after the last await before opening the wallet.
+      beforeSign?.(caps);
       const result = await walletRequest('sys_sign', [psbt]);
       const signed = typeof result === 'string' ? result : result?.psbt;
       if (typeof signed !== 'string' || !signed.length) throw new Error('Pali returned no signed PSBT');
