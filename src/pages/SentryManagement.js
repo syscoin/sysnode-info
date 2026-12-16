@@ -78,6 +78,14 @@ function capabilitiesFor(capabilities, network, chain) {
     capabilities.chain.genesisHash === chain.genesisHash && capabilities.chain.era === chain.era
     ? capabilities : null;
 }
+function operatorEnrollmentRequired(scope, node) {
+  return scope?.chain.era === 'pq-v4' && (!node?.pqRecord || node.operatorRevoked);
+}
+// A saved review can outlive the operator that was active when it was prepared.
+function reviewScope(scope, node, operation) {
+  return operatorEnrollmentRequired(scope, node) && ['updateService', 'revoke', 'rotateOperator'].includes(operation)
+    ? null : scope;
+}
 const REVIEW_LABELS = { ownerLeafVersion: 'Owner signature suite', nextOwnerLeafVersion: 'Successor signature suite', nevmAddress: 'NEVM address', service: 'Service endpoint', operatorPayoutScript: 'Operator payout script', collateral: 'Collateral output', collateralSatoshis: 'Collateral amount (satoshis)', ownerKeyId: 'Owner key identity', votingKeyId: 'Voting key identity', payoutAddress: 'Payout address', operatorRewardBasisPoints: 'Operator reward (basis points)', operatorPublicKey: 'Operator public key', pqVotingCommitment: 'Voting P2MR root', pqOwnerCommitment: 'Owner P2MR root', ownerAddress: 'Successor owner address', votingAddress: 'Voting address', ownerSuccessorMode: 'Owner key update', pqOwnerDerivationNonce: 'Owner derivation nonce', collateralAddress: 'Collateral address', collateralSigningMessage: 'Collateral authorization message', previousPayoutAddress: 'Current payout address', previousVotingKeyId: 'Current voting key identity', previousOperatorPublicKey: 'Current operator public key', previousPQVotingCommitment: 'Current voting P2MR root', previousPQOwnerCommitment: 'Current owner P2MR root', reason: 'Revocation reason' };
 
 export default function SentryManagement({ service: suppliedService, mobileWallet } = {}) {
@@ -499,10 +507,9 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
         if (value?.node?.proTxHash !== result.proTxHash) throw new Error('node_state_changed');
         if (!isSelected(result)) { setDraft(INITIAL); setManagementFields({}); }
         setContext(value); setSelected({ network: result.network, proTxHash: result.proTxHash });
-        scope = capabilitiesFor(scope, result.network, value.chain);
+        scope = reviewScope(capabilitiesFor(scope, result.network, value.chain), value.node, request.operation);
       }
-      // Saved details can be inspected while the matching protocol is
-      // unavailable, but do not request wallet access on another network.
+      // Keep the saved details visible even when the current node cannot sign.
       if (scope?.operations.includes(request.operation)) {
         assertCurrent();
         await connectForReview(assertCurrent, scope);
@@ -528,10 +535,11 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
   const managementCaps = managementOperation === 'register' ? capabilities : selectedCaps;
   const connectionCaps = selected ? selectedCaps : capabilities;
   const requestCaps = request?.request.operation === 'register' ? capabilities : selectedCaps;
-  const preparedCaps = capabilitiesFor(requestCaps, prepared?.network || requestCaps?.network, request?.request.chain);
+  const preparedCaps = reviewScope(capabilitiesFor(requestCaps, prepared?.network || requestCaps?.network, request?.request.chain),
+    context?.node, request?.request.operation);
   const pq = managementCaps?.chain.era === 'pq-v4';
   const needsOwnerEnrollment = selectedCaps?.chain.era === 'pq-v4' && !context.node.pqOwnerRecord;
-  const needsOperatorEnrollment = selectedCaps?.chain.era === 'pq-v4' && (!context.node.pqRecord || context.node.operatorRevoked);
+  const needsOperatorEnrollment = operatorEnrollmentRequired(selectedCaps, context?.node);
   const inactiveOperatorAction = needsOperatorEnrollment && ['rotateOperator', 'revoke'].includes(managementOperation);
   const firstOwnerEnrollment = needsOwnerEnrollment && managementOperation === 'updateRegistrar';
   const canFundCollateral = managementOperation === 'register' && pq && capabilities?.fundedRegistration === true;

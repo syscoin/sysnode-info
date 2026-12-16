@@ -699,6 +699,47 @@ test('switching watched networks never carries over capabilities and ignores an 
   expect(service.fundingIdentity).toHaveBeenCalledWith(expect.objectContaining({ capabilities: capabilitiesB }));
 });
 
+test.each([
+  ['updateService', 'revoked', false],
+  ['updateService', 'missing', false],
+  ['revoke', 'revoked', false],
+  ['revoke', 'missing', false],
+  ['rotateOperator', 'revoked', false],
+  ['rotateOperator', 'missing', false],
+  ['updateService', 'active', true],
+  ['updateService', 'legacy', true],
+  ['registerOperator', 'revoked', true],
+  ['updateRegistrar', 'missing', true],
+  ['register', 'missing', true],
+])('resuming %s checks the current operator (%s) before wallet access', async (operation, state, allowed) => {
+  const service = makeService();
+  const chain = { ...current.chain, era: state === 'legacy' ? 'legacy-v3' : 'pq-v4' };
+  const saved = { id: 'saved', status: 'prepared', network: node.network, proTxHash: HASH, reviewUntil: Date.now() + 60000,
+    prepared: { request: { operation, chain, transactionHex: 'abcd' }, review: { feeSatoshis: '1000' } } };
+  service.operations.mockResolvedValue([saved]);
+  service.reconcile.mockResolvedValue(saved);
+  service.capabilities.mockResolvedValue({ version: 1, network: node.network, chain, operations: [operation] });
+  service.walletCapabilities.mockResolvedValue({ operations: [operation], feeSigning: FEE_SIGNING });
+  service.context.mockResolvedValue({ chain, node: { ...current.node, poseBanHeight: 10,
+    pqOwnerRecord: operation === 'updateRegistrar' ? undefined : { keyVersion: 1 },
+    pqRecord: ['active', 'revoked'].includes(state) ? { keyVersion: 1 } : undefined, operatorRevoked: state === 'revoked',
+  } });
+  render(<MemoryRouter><SentryManagement service={service} /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Resume review' }));
+  const sign = await screen.findByRole('button', { name: 'Review and sign in Pali' });
+  expect(screen.getByText('1000')).toBeVisible();
+  expect(service.reconcile).toHaveBeenCalledTimes(1);
+  expect(service.context).toHaveBeenCalledTimes(operation === 'register' ? 0 : 1);
+  expect(service.connectWallet).toHaveBeenCalledTimes(allowed ? 1 : 0);
+  expect(service.walletCapabilities).toHaveBeenCalledTimes(allowed ? 1 : 0);
+  expect(sign.disabled).toBe(!allowed);
+  fireEvent.click(sign);
+  if (allowed) await waitFor(() => expect(service.submit).toHaveBeenCalledTimes(1));
+  else expect(screen.getByText(/Choose “Enroll or recover a PQ operator”/)).toBeVisible();
+  expect(service.signOperation).toHaveBeenCalledTimes(allowed ? 1 : 0);
+  expect(service.signFees).toHaveBeenCalledTimes(allowed ? 1 : 0);
+});
+
 test('saved operations on a different capability chain stay read-only without wallet access', async () => {
   const service = makeService();
   const chain = { genesisHash: 'd'.repeat(64), era: 'legacy-v3' };
