@@ -41,9 +41,11 @@ export function parseSentryCollateralDescriptor(value, capabilities, bound = fal
     const outputRoot = sentryP2MRRootFromAddress(address, hrp);
     if (bound && sentryP2MRRootFromAddress(data.bootstrap_owner_address, hrp) !== bootstrapOwnerRoot)
       throw invalid();
+    // Core prints uint256 commitments in display order. Only the bound SDK helper
+    // converts that order itself. Keep the original commitment for the API.
     const expected = bound
       ? boundCollateralP2MRRoot(genesis, keyCommitment, bootstrapOwnerRoot)
-      : sentryCollateralRootFromCommitment(genesis, keyCommitment);
+      : sentryCollateralRootFromCommitment(genesis, keyCommitment.match(/../g).reverse().join(''));
     if (outputRoot !== expected) throw invalid();
   } catch {
     throw new Error('The descriptor does not match this network or collateral address. Check the public output in the cold wallet.');

@@ -3,10 +3,11 @@ import { parseSentryCollateralDescriptor } from './sentryCollateralDescriptor';
 
 const genesisHash = '0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222';
 const caps = { network: 'testnet', chain: { genesisHash } };
-const key = '24'.repeat(32);
+const key = '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f';
+const rawKey = '1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100';
 const owner = '31'.repeat(32);
 const plain = {
-  address: sentryP2MRAddress(sentryCollateralRootFromCommitment(genesisHash, key), 'tsys'),
+  address: sentryP2MRAddress(sentryCollateralRootFromCommitment(genesisHash, rawKey), 'tsys'),
   key_commitment: key,
 };
 const bound = {
@@ -20,6 +21,7 @@ const parse = (value, network = caps, ownerBound = false) =>
 
 test('accepts the public Core descriptor for funded registration and rollover', () => {
   expect(parse(plain)).toEqual({ address: plain.address, keyCommitment: key });
+  expect(() => parse({ ...plain, key_commitment: rawKey })).toThrow(/does not match/);
 });
 
 test('requires both public owner fields and checks that the address binds them', () => {
