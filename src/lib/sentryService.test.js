@@ -103,7 +103,7 @@ test.each([[false, true], [true, false], [true, true]])(
       capabilities, canSelectFunding, walletCaps: { ...nativeOptions.walletCaps, selectedFundingRegistration },
     });
     await expect(request).rejects.toThrow(canSelectFunding && selectedFundingRegistration
-      ? /Use a specific P2MR payment output/ : /Choose a supported fee account/);
+      ? /Advanced registration and node actions → Use a specific P2MR payment output/ : /Choose a supported fee account/);
     expect(wallet).not.toHaveBeenCalledWith('sys_getChangeAddress');
   }
 );
