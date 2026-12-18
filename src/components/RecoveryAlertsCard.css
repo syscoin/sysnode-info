@@ -136,6 +136,15 @@
   font-size: 0.9rem;
   line-height: 1.6;
 }
+#guardian-watch .recovery-address {
+  flex-wrap: nowrap;
+}
+#guardian-watch .auth-linklike {
+  color: var(--accent-strong);
+}
+#guardian-watch .button--primary {
+  background: var(--accent-strong);
+}
 .recovery-enroll {
   display: flex;
   flex-direction: column;

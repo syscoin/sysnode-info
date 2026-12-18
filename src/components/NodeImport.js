@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useVault } from '../context/VaultContext';
 import { useOwnedMasternodes } from '../hooks/useOwnedMasternodes';
@@ -50,7 +50,7 @@ export default function NodeImport({ capabilities, watched, service, onImported,
     alive.current = true;
     return () => { alive.current = false; generation.current += 1; if (inFlight.current) onBusyRef.current?.(false); };
   }, []);
-  useEffect(() => { close(); }, [scope, close]);
+  useLayoutEffect(() => { close(); }, [scope, close]);
   useEffect(() => {
     const provider = getPali();
     const changed = () => close();

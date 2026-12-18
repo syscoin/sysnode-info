@@ -50,9 +50,17 @@ test('uses authenticated API methods and never sends wallet keys or an RPC URL',
   await service.challenge(CHAIN, ACCOUNT);
   await service.subscribe('nonce', SIGNATURE, 'Savings');
   await service.remove(1, { oldAuthHash: 'hash', code: '123456' });
+  const user = { id: 7, email: 'test@example.test' };
+  const scope = { headers: {
+    'X-Sysnode-Account': 'f7fbaf819333bc30fb053b646add8a980ad2a5803067c1410877420e5e98f84d',
+  } };
+  await service.guardian(user);
+  await service.watchGuardian(user, ACCOUNT, 'Savings');
+  await service.disableGuardian(user, 'one/two', { oldAuthHash: 'hash' });
   expect(client.get.mock.calls).toEqual([
     ['/api/recovery/chains'],
     ['/api/recovery/subscriptions'],
+    ['/api/recovery/guardian', scope],
   ]);
   expect(client.post.mock.calls).toEqual([
     ['/api/recovery/challenges', { chainId: CHAIN, account: ACCOUNT }],
@@ -60,6 +68,8 @@ test('uses authenticated API methods and never sends wallet keys or an RPC URL',
       '/api/recovery/subscriptions',
       { challengeId: 'nonce', signature: SIGNATURE, label: 'Savings' },
     ],
+    ['/api/recovery/guardian', { account: ACCOUNT, label: 'Savings' }, scope],
+    ['/api/recovery/guardian/one%2Ftwo/disable', { oldAuthHash: 'hash' }, scope],
   ]);
   expect(client.delete).toHaveBeenCalledWith('/api/recovery/subscriptions/1', {
     data: { oldAuthHash: 'hash', code: '123456' },

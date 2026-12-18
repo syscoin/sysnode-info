@@ -1,17 +1,31 @@
 const { test, expect } = require('@playwright/test');
 const vectors = require('../../src/testUtils/governanceCoreVectors.json');
-const vector = vectors[0];
 const hash = 'a'.repeat(64);
-const genesisHash = 'c'.repeat(64);
+const genesisHash = '0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222';
 
-async function setup(page, { unknown = false, missingKey = false } = {}) {
+async function setup(page, { unknown = false, missingKey = false, pq = false } = {}) {
+  const vector = { ...vectors[0] };
+  const chain = { genesisHash, era: pq ? 'pq-v4' : 'legacy-v3' };
+  const collateralOutpoint = { txid: vector.collateralHash, vout: vector.collateralIndex };
+  const node = { proTxHash: hash, collateralOutpoint, votingKeyId: '751e76e8199196d454941c45d1b3a323f1433bd6', valid: true };
+  const context = { chain, now: vector.timestamp, proposalHash: vector.proposalHash, proposal: { name: 'A verified funding proposal name' }, nodes: [node] };
+  if (pq) {
+    const sdk = await import('@sidhujag/sysweb3-sentry');
+    const key = await sdk.importSentryAuthorityKey('voting', 'shrincs-sha256', '53'.repeat(48));
+    Object.assign(node, { votingKeyId: sdk.sentryP2MRRoot(genesisHash, 'voting', key.publicKey), votingKeyVersion: 4,
+      votingKeyActivatedHeight: 1700, ownerEnrolledHeight: 1650, ownerCommitment: 'cd'.repeat(32) });
+    context.signingBlock = { hash: '12345678'.repeat(8), height: 1805 };
+    const request = { version: 1, chain, signingBlock: context.signingBlock, proposalHash: vector.proposalHash,
+      signal: 'funding', outcome: 'yes', timestamp: vector.timestamp, nodes: [{ proTxHash: hash, collateralOutpoint }] };
+    Object.assign(vector, await sdk.signSentryGovernanceVote(request, context, hash, key));
+  }
   let writes = 0; let reconciles = 0;
-  await page.addInitScript(({ vector, hash, genesisHash, missingKey }) => {
+  await page.addInitScript(({ vector, hash, genesisHash, missingKey, pq }) => {
     window.__voteCalls = [];
     window.pali = { on() {}, removeListener() {}, request: async ({ method, params }) => {
       window.__voteCalls.push({ method, params });
       if (method === 'sys_requestAccounts') return ['tsys-fixture'];
-      if (method === 'sys_getSentryCapabilities') return { governanceVote: { scheme: 'secp256k1', signal: 'funding', maxNodes: 20 } };
+      if (method === 'sys_getSentryCapabilities') return { governanceVote: { schemes: pq ? ['shrincs-sha256'] : ['secp256k1'], signal: 'funding', maxNodes: 20 } };
       if (method === 'sys_signSentryVote') {
         if (missingKey) throw { code: -32603, message: `SENTRY_VOTING_KEY_MISSING: Import the matching voting keys for these nodes: ${hash}` };
         const request = params[0];
@@ -21,7 +35,7 @@ async function setup(page, { unknown = false, missingKey = false } = {}) {
       }
       throw new Error(`Unexpected wallet method ${method}`);
     } };
-  }, { vector, hash, genesisHash, missingKey });
+  }, { vector, hash, genesisHash, missingKey, pq });
   await page.route('**/auth/me', (route) => route.fulfill({ json: { user: { id: 1, email: 'fixture@example.test', emailVerified: true, saltV: 'a'.repeat(32) } } }));
   await page.route('**/vault', (route) => route.fulfill({ json: { empty: true } }));
   await page.route('**/mnstats', (route) => route.fulfill({ json: { stats: { mn_stats: { enabled: 10 }, superblock_stats: { budget: 100000 } } } }));
@@ -43,11 +57,11 @@ async function setup(page, { unknown = false, missingKey = false } = {}) {
   });
   await page.route('**/api/sentry/v1/**', (route) => {
     const url = new URL(route.request().url());
-    if (url.pathname.endsWith('/capabilities')) return route.fulfill({ json: { version: 1, network: 'testnet', chain: { genesisHash, era: 'legacy-v3' }, operations: [] } });
+    if (url.pathname.endsWith('/capabilities')) return route.fulfill({ json: { version: 1, network: 'testnet', chain, operations: [] } });
     if (url.pathname.endsWith('/nodes')) return route.fulfill({ json: [{ network: 'testnet', proTxHash: hash, label: 'LongSentryNodeLabel'.repeat(4) }] });
     if (url.pathname.endsWith('/voting-context')) {
       expect(url.searchParams.get('proTxHashes')).toBe(hash);
-      return route.fulfill({ json: { chain: { genesisHash, era: 'legacy-v3' }, now: vector.timestamp, proposalHash: vector.proposalHash, proposal: { name: 'A verified funding proposal name' }, nodes: [{ proTxHash: hash, collateralOutpoint: { txid: vector.collateralHash, vout: 0 }, votingKeyId: '751e76e8199196d454941c45d1b3a323f1433bd6', valid: true }] } });
+      return route.fulfill({ json: context });
     }
     throw new Error(`Unexpected API ${url.pathname}`);
   });
@@ -73,6 +87,16 @@ test('Pali voting uses an explicit custody choice and remains usable at320px', a
   expect(fixture.writes()).toBe(1);
   expect(await page.evaluate(() => window.__voteCalls.map((call) => call.method))).toEqual(['sys_requestAccounts', 'sys_getSentryCapabilities', 'sys_signSentryVote']);
   await page.screenshot({ path: testInfo.outputPath('pali-vote-result-320.png'), animations: 'disabled' });
+});
+
+test('the production policy permits local SHRINCS vote verification before relay', async ({ page }) => {
+  const fixture = await setup(page, { pq: true });
+  await page.goto('/governance');
+  await page.getByRole('button', { name: 'Vote on proposal' }).click();
+  await page.getByRole('button', { name: /Pali wallet Approve/ }).click();
+  await page.getByRole('button', { name: 'Review 1 yes vote in Pali' }).click();
+  await expect(page.getByText(/1 of 1 relayed/)).toBeVisible();
+  expect(fixture.writes()).toBe(1);
 });
 
 test('uncertain vote relay requires a fresh stale receipt before retrying the same approved signatures', async ({ page }) => {

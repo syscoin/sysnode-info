@@ -192,11 +192,13 @@ export function createApiClient({
         const isVerifyPassword = url.startsWith('/auth/verify-password');
         const isVerifyPasswordMismatch =
           isVerifyPassword && apiError.code === 'invalid_credentials';
+        const method = String(error.config && error.config.method).toUpperCase();
         const isRecoveryPasswordMismatch =
-          String(error.config && error.config.method).toUpperCase() ===
-            'DELETE' &&
-          /^\/api\/recovery\/subscriptions\/[^/?]+$/.test(url) &&
-          apiError.code === 'invalid_credentials';
+          apiError.code === 'invalid_credentials' &&
+          ((method === 'DELETE' &&
+            /^\/api\/recovery\/subscriptions\/[^/?]+$/.test(url)) ||
+            (method === 'POST' &&
+              /^\/api\/recovery\/guardian\/[^/?]+\/disable$/.test(url)));
         if (
           (!isAuthEndpoint && !isRecoveryPasswordMismatch) ||
           (isVerifyPassword && !isVerifyPasswordMismatch)

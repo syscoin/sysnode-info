@@ -8,6 +8,7 @@ import TwoFactorCard from '../components/TwoFactorCard';
 import NotificationPreferencesCard from '../components/NotificationPreferencesCard';
 import DeleteAccountCard from '../components/DeleteAccountCard';
 import GovernanceActivityLink from '../components/GovernanceActivityLink';
+import GuardianWatchCard from '../components/GuardianWatchCard';
 import RecoveryAlertsCard from '../components/RecoveryAlertsCard';
 import { useAuth } from '../context/AuthContext';
 
@@ -43,7 +44,7 @@ export default function Account() {
     <>
       <PageMeta
         title="Account"
-        description="Manage your Sysnode account, smart-account recovery alerts and Sentry Node keys."
+        description="Manage your Sysnode account, email alerts and Sentry Node keys."
       />
       <section className="page-hero auth-hero">
         <div className="site-wrap">
@@ -102,6 +103,8 @@ export default function Account() {
           <GovernanceActivityLink />
 
           <RecoveryAlertsCard />
+
+          <GuardianWatchCard />
 
           {/*
            * Settings-style disclosure: heavier forms (Change password,

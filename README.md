@@ -52,7 +52,16 @@ REACT_APP_API_BASE=https://your-backend.example npm start
 
 The value is read at build time by both `src/lib/apiClient.js` (authenticated surface) and `src/lib/api.js` (anonymous surface — superblock timing, governance feed, masternode stats) outside production. Without it, development requests use `http://localhost:3001`; production requests use same-origin relative paths. Keeping the API under the SPA origin preserves host-only `Secure; SameSite=Lax` cookies and lets the SPA mirror the CSRF cookie into `X-CSRF-Token` without cross-site credentialed fetches.
 
-## Recovery email alerts
+## Guardian watch for zkSYS (5757)
+
+Pali works independently. For optional email alerts, sign in to Sysnode with
+a verified email. When monitoring is enabled, open **Account → Guardian watch**
+and enter the public address of a deployed account. This watch needs no wallet
+signature or fee. A recovery request leaves spending available unless a guardian
+separately freezes the Protected account. Alert times describe the observed
+event. Open **Pali → Guardian** for the current window and available actions.
+
+## Legacy smart-account recovery alerts
 
 Open **Account → Recovery alerts**, connect a deployed smart account on a
 supported network, and sign the enrollment message in the wallet. Alerts go to
@@ -152,8 +161,17 @@ When contributing:
 
 `/nodes` manages public watch records by `(network, proTxHash)`. It does not reuse
 the voting vault as node-administration authority. Operator, owner and collateral
-authorizations stay in Pali. The connected account's public XPUB and change
-address are shared with the backend to construct the fee transaction.
+authorizations stay in Pali. For fees the backend receives the account's
+public XPUB or funding address, plus a change address. A native HD payment
+account can fund new collateral through **Use a specific P2MR payment output**
+when the network and wallet support it. For updates or revocation, choose
+a supported fee account in Pali.
+
+If the PQ operator is missing or revoked, choose **Enroll or recover a PQ operator**
+before updating the service. Unsigned reviews expire after 15 minutes. If a review
+expires, prepare a new one. If you lose the connection during submission, use
+**Operation history** and **Check status** first. An existing transaction in the
+mempool appears as submitted and needs no new signature.
 
 Use **Import nodes** for either a reviewed batch of up to 20 public ProTx IDs or
 the existing encrypted browser voting-key import. Every invalid, duplicate or
@@ -198,5 +216,25 @@ If you discover a security issue, please avoid opening a public issue with explo
 
 ## Development runtime
 
-Use Node.js 26.12.1 or a newer patched 26.x release. The exact development and CI version is recorded in `.nvmrc`; run `nvm install && nvm use` before installing dependencies.
+Use Node.js 26.15.1 or a newer patched 26.x release. The exact development and CI version is recorded in `.nvmrc`; run `nvm install && nvm use` before installing dependencies.
 
+Install the published `@sidhujag/sysweb3-sentry` package with `npm ci`.
+
+### Pali mobile for Sentry management
+
+Set `SYSNODE_WALLET_CONNECT_PROJECT_ID` in the frontend server environment to
+the public identifier of a WalletConnect project that permits the deployed
+Sysnode origin. Restart the frontend server when the setting changes. The
+public config route emits only that validated identifier. With no valid
+identifier, the extension flow still works and the WalletConnect relay and
+verification frames are not added to CSP.
+
+Open Sysnode on a second device, choose **Pali mobile**, and scan its pairing
+QR in Pali. The connection uses the Syscoin `bip122` namespace and verifies the
+configured network's full genesis before pairing. Pali reviews the same
+typed Sentry operation and the separately authorized network-fee PSBT used by
+the extension. Keep Pali open while completing the approvals: deliberately
+locking or switching away from the wallet can invalidate the fee grant.
+This does not enable a same-phone background continuation or change cold-key
+custody. For a newly configured origin, qualify the QR, operation approval,
+fee approval and confirmed node link on a physical iOS and Android device.
