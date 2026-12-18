@@ -216,7 +216,7 @@ If you discover a security issue, please avoid opening a public issue with explo
 
 ## Development runtime
 
-Use Node.js 26.12.1 or a newer patched 26.x release. The exact development and CI version is recorded in `.nvmrc`; run `nvm install && nvm use` before installing dependencies.
+Use Node.js 26.15.1 or a newer patched 26.x release. The exact development and CI version is recorded in `.nvmrc`; run `nvm install && nvm use` before installing dependencies.
 
 Install the published `@sidhujag/sysweb3-sentry` package with `npm ci`.
 

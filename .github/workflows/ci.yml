@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         # Match the patched runtime used for development and deployment.
-        node: ['26.12.1']
+        node: ['26.15.1']
 
     env:
       CI: 'true'
@@ -66,15 +66,15 @@ jobs:
         run: npm run build
 
       - name: Install browser for recovery-alert layout checks
-        if: matrix.node == '26.12.1'
+        if: matrix.node == '26.15.1'
         run: npx playwright install --with-deps chromium
 
       - name: Check recovery and dashboard browser flows and small windows
-        if: matrix.node == '26.12.1'
+        if: matrix.node == '26.15.1'
         run: npx playwright test --config playwright.config.cjs tests/browser/recovery-alerts.spec.cjs tests/browser/network-availability.spec.cjs tests/browser/sentry.spec.cjs
 
       - name: Preserve recovery-alert screenshots and failure traces
-        if: always() && matrix.node == '26.12.1'
+        if: always() && matrix.node == '26.15.1'
         uses: actions/upload-artifact@v4
         with:
           name: recovery-alert-browser
@@ -95,7 +95,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: '26.12.1'
+          node-version: '26.15.1'
       - name: Request exact-commit deployment
         run: node scripts/request-deploy.cjs frontend
         env:
