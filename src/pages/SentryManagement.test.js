@@ -17,6 +17,8 @@ const coldDescriptor = (chain, key, hrp = 'tsys', owner) => ({
   ...(owner && { bootstrap_owner_root: owner, bootstrap_owner_address: sentryP2MRAddress(owner, hrp) }),
 });
 const FEE_SIGNING = 'same-origin-authorized-psbt-v1';
+const PQ_CHAIN = { genesisHash: '0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222', era: 'pq-v4' };
+const SHRINCS = { schemes: ['shrincs-sha256'], allowShrincsOwner: true, shrincsPaymentActive: true };
 const node = { network: 'testnet', proTxHash: HASH, label: 'My test node' };
 const current = { chain: { genesisHash: 'c'.repeat(64), era: 'legacy-v3' }, node: { proTxHash: HASH, operatorPublicKey: 'b'.repeat(96), service: '1.2.3.4:18369', nevmAddress: '' } };
 afterEach(() => { delete window.pali; });
@@ -860,9 +862,9 @@ test.each(['submit', 'history'])('an uncertain %s response directs recovery thro
 
 test('funded PQ registration uses the supplied collateral address and rechecks wallet support before signing', async () => {
   const service = makeService();
-  const chain = {...current.chain, era:'pq-v4'};
-  service.capabilities.mockResolvedValue({version:1,network:'testnet',chain,operations:['register'],fundedRegistration:true});
-  const wallet = {operations:['register'],feeSigning:FEE_SIGNING,fundedRegistration:true};
+  const chain = PQ_CHAIN;
+  service.capabilities.mockResolvedValue({ ...SHRINCS, version:1,network:'testnet',chain,operations:['register'],fundedRegistration:true});
+  const wallet = { ...SHRINCS, operations:['register'],feeSigning:FEE_SIGNING,fundedRegistration:true};
   service.walletCapabilities.mockResolvedValue(wallet);
   const descriptor = coldDescriptor(chain, 'A3'.repeat(32));
   service.prepare.mockResolvedValue({id:'reg',network:'testnet',prepared:{request:{operation:'register',version:1,chain,transactionHex:'tx'},review:{fields:{collateralAddress:descriptor.address},feeSatoshis:'10',authorizations:[]}}});
@@ -887,17 +889,16 @@ test.each([['bound', false], ['selected', false], ['bound', true], ['selected', 
   const service = makeService();
   const schemes = shrincs ? ['shrincs-sha256'] : [];
   const capabilities = { allowShrincsOwner: shrincs, shrincsPaymentActive: shrincs, schemes, fundedRegistration: mode === 'selected', boundCollateralRegistration: true, selectedFundingRegistration: mode === 'selected' };
-  const chain = { ...current.chain, era: 'pq-v4', ...(shrincs && {genesisHash:'28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194'}) };
-  service.capabilities.mockResolvedValue({ version: 1, network: shrincs ? 'regtest' : 'testnet', chain, operations: ['register'], ...capabilities });
+  const chain = { ...current.chain, era: 'pq-v4', genesisHash:'0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222' };
+  service.capabilities.mockResolvedValue({ version: 1, network: 'testnet', chain, operations: ['register'], ...capabilities });
   service.walletCapabilities.mockResolvedValue({ operations: ['register'], feeSigning: FEE_SIGNING, ...capabilities });
   render(<MemoryRouter><SentryManagement service={service}/></MemoryRouter>);
   fireEvent.click(screen.getByText('Set up or manage a Sentry'));
   fireEvent.click(await screen.findByText('Advanced registration and node actions'));
   fireEvent.change(await screen.findByLabelText('Collateral source'), { target: { value: mode } });
-  if (shrincs) fireEvent.change(screen.getByLabelText('Owner signature scheme'), { target: { value: 'shrincs-sha256' } });
-  else expect(screen.queryByLabelText('Owner signature scheme')).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('Owner signature scheme')).not.toBeInTheDocument();
   const txid = '12'.repeat(32), cold = '34'.repeat(32), owner = '56'.repeat(32);
-  const descriptor = coldDescriptor(chain, cold, shrincs ? 'bcrt' : 'tsys', mode === 'bound' ? owner : undefined);
+  const descriptor = coldDescriptor(chain, cold, 'tsys', mode === 'bound' ? owner : undefined);
   service.prepare.mockResolvedValue({prepared:{request:{operation:'register'},review:{fields:{collateralAddress:descriptor.address,
     ...(mode === 'bound' ? {collateral:`${txid}:1`} : {selectedFundingOutpoint:`${txid}:1`})}}}});
   const fields = [
@@ -911,11 +912,15 @@ test.each([['bound', false], ['selected', false], ['bound', true], ['selected', 
   }
   for (const [name, value] of fields) fireEvent.change(screen.getByLabelText(name), { target: { value } });
   fireEvent.click(screen.getByRole('button', {name: 'Prepare operation'}));
+  if (!shrincs) {
+    await screen.findByText(/SHRINCS ownership is unavailable/);
+    expect(service.prepare).not.toHaveBeenCalled();
+    return;
+  }
   await waitFor(() => expect(service.prepare).toHaveBeenCalledTimes(1));
   const request = service.prepare.mock.calls[0][0];
   expect(service.fundingIdentity).toHaveBeenCalledWith(expect.objectContaining({ fundingOutpoint: mode === 'selected' ? {txid, vout: 1} : undefined }));
-  if (shrincs) expect(request.changes.ownerLeafVersion).toBe(198);
-  else expect(request.changes).not.toHaveProperty('ownerLeafVersion');
+  expect(request.changes.ownerLeafVersion).toBe(198);
   if (mode === 'bound') {
     expect(request.collateralOutpoint).toEqual({txid, vout: 1});
     expect(request.changes.boundCollateral).toEqual({coldKeyCommitment: cold, bootstrapOwnerRoot: owner});
@@ -949,10 +954,10 @@ test('P2WPKH collateral rollover preserves the selected node and sends the repla
 
 test('an unmigrated node can enroll its first P2MR owner while service, operator and payout changes stay unavailable', async () => {
   const service = makeService();
-  const chain = { ...current.chain, era: 'pq-v4' };
-  service.capabilities.mockResolvedValue({ version: 1, network: 'testnet', chain, operations: ['updateRegistrar', 'updateService', 'registerOperator', 'rotateOperator', 'revoke'] });
+  const chain = PQ_CHAIN;
+  service.capabilities.mockResolvedValue({ ...SHRINCS,  version: 1, network: 'testnet', chain, operations: ['updateRegistrar', 'updateService', 'registerOperator', 'rotateOperator', 'revoke'] });
   service.context.mockResolvedValue({ ...current, chain, node: { ...current.node, pqVotingCommitment: '00'.repeat(32) } });
-  service.walletCapabilities.mockResolvedValue({ operations: ['updateRegistrar'], feeSigning: FEE_SIGNING });
+  service.walletCapabilities.mockResolvedValue({ ...SHRINCS, operations: ['updateRegistrar'], feeSigning: FEE_SIGNING });
   render(<MemoryRouter><SentryManagement service={service}/></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button', { name: /My test node/ }));
   await screen.findByRole('button', { name: 'Link node to Pali' });
@@ -965,15 +970,15 @@ test('an unmigrated node can enroll its first P2MR owner while service, operator
   expect(screen.queryByLabelText(/First voting P2MR address/)).toBeNull();
   fireEvent.change(screen.getByLabelText('First owner P2MR address'), { target: { value: 'new-owner-p2mr' } });
   fireEvent.click(screen.getByRole('button', { name: 'Prepare operation' }));
-  await waitFor(() => expect(service.prepare).toHaveBeenCalledWith(expect.objectContaining({ operation: 'updateRegistrar', changes: { ownerAddress: 'new-owner-p2mr' } })));
+  await waitFor(() => expect(service.prepare).toHaveBeenCalledWith(expect.objectContaining({ operation: 'updateRegistrar', changes: { ownerAddress: 'new-owner-p2mr', nextOwnerLeafVersion: 198 } })));
 });
 
 test('an enrolled owner binds an operator installation before the new operator approves and fees are signed', async () => {
   const service = makeService();
-  const chain={...current.chain,era:'pq-v4'};
-  service.capabilities.mockResolvedValue({version:1,network:'testnet',chain,operations:['registerOperator']});
-  service.context.mockResolvedValue({...current,chain,node:{...current.node,pqOwnerRecord:{commitment:'ca'.repeat(32),keyVersion:1,activatedHeight:5}}});
-  service.walletCapabilities.mockResolvedValue({operations:['registerOperator'],feeSigning:FEE_SIGNING});
+  const chain = PQ_CHAIN;
+  service.capabilities.mockResolvedValue({ ...SHRINCS, version:1,network:'testnet',chain,operations:['registerOperator']});
+  service.context.mockResolvedValue({...current,chain,node:{...current.node,pqOwnerRecord:{leafVersion:0xc6,commitment:'ca'.repeat(32),keyVersion:1,activatedHeight:5}}});
+  service.walletCapabilities.mockResolvedValue({ ...SHRINCS, operations:['registerOperator'],feeSigning:FEE_SIGNING});
   service.prepare.mockResolvedValue({id:'op',prepared:{request:{operation:'registerOperator',version:1,chain,transactionHex:'blinded'},review:{fields:{ownerSuccessorMode:'automatic'},feeSatoshis:'10',authorizations:[{role:'owner',id:'owner'},{role:'operator',id:'newOperator'}]}}});
   service.signOperation.mockResolvedValueOnce({complete:false,transactionHex:'owner-authorized'}).mockResolvedValueOnce({complete:true,transactionHex:'owner-and-operator'});
   render(<MemoryRouter><SentryManagement service={service}/></MemoryRouter>);
@@ -984,7 +989,11 @@ test('an enrolled owner binds an operator installation before the new operator a
   fireEvent.change(screen.getByLabelText('Operation'),{target:{value:'registerOperator'}});
   fireEvent.change(screen.getByLabelText('New PQ operator public key'),{target:{value:'21'.repeat(32)}});
   fireEvent.change(screen.getByLabelText('New global key version'),{target:{value:'1'}});
-  fireEvent.change(screen.getByLabelText(/child-key commitment from the node/),{target:{value:'ac'.repeat(80)}});
+  fireEvent.change(screen.getByLabelText(/child-key commitment from the node/),{target:{value:'01000200eb0010000100000064000000' + 'ac'.repeat(64)}});
+  fireEvent.click(screen.getByRole('button',{name:'Prepare operation'}));
+  await screen.findByText(/Enter the 48-byte operator public key/);
+  expect(service.prepare).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText('New PQ operator public key'),{target:{value:'21'.repeat(48)}});
   fireEvent.click(screen.getByRole('button',{name:'Prepare operation'}));
   fireEvent.click(await screen.findByRole('button',{name:'Review and sign in Pali'}));
   await waitFor(()=>expect(service.submit).toHaveBeenCalledTimes(1));
@@ -1007,9 +1016,9 @@ test('blocks private descriptor fields before asking Pali or Sysnode to prepare'
 
 test('does not offer signing when the prepared collateral differs from the pasted descriptor', async () => {
   const service = makeService();
-  const chain = {...current.chain, era:'pq-v4'};
-  service.capabilities.mockResolvedValue({version:1,network:'testnet',chain,operations:['register'],fundedRegistration:true});
-  service.walletCapabilities.mockResolvedValue({operations:['register'],feeSigning:FEE_SIGNING,fundedRegistration:true});
+  const chain = PQ_CHAIN;
+  service.capabilities.mockResolvedValue({ ...SHRINCS, version:1,network:'testnet',chain,operations:['register'],fundedRegistration:true});
+  service.walletCapabilities.mockResolvedValue({ ...SHRINCS, operations:['register'],feeSigning:FEE_SIGNING,fundedRegistration:true});
   service.prepare.mockResolvedValue({prepared:{request:{operation:'register'},review:{fields:{collateralAddress:coldDescriptor(chain,'56'.repeat(32)).address}}}});
   render(<MemoryRouter><SentryManagement service={service}/></MemoryRouter>);
   fireEvent.change(await screen.findByLabelText('Public cold-wallet descriptor'), {target:{value:JSON.stringify(coldDescriptor(chain,'34'.repeat(32)))}});
@@ -1021,9 +1030,9 @@ test('does not offer signing when the prepared collateral differs from the paste
 
 test('a mobile wallet change clears a prepared review instead of falling back to the extension', async () => {
   const service = makeService();
-  const chain = { genesisHash: '0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222', era: 'pq-v4' };
-  service.capabilities.mockResolvedValue({version:1,network:'testnet',chain,operations:['register'],fundedRegistration:true});
-  service.walletCapabilities.mockResolvedValue({operations:['register'],feeSigning:FEE_SIGNING,fundedRegistration:true});
+  const chain = PQ_CHAIN;
+  service.capabilities.mockResolvedValue({ ...SHRINCS, version:1,network:'testnet',chain,operations:['register'],fundedRegistration:true});
+  service.walletCapabilities.mockResolvedValue({ ...SHRINCS, operations:['register'],feeSigning:FEE_SIGNING,fundedRegistration:true});
   const descriptor = coldDescriptor(chain, '34'.repeat(32));
   service.prepare.mockResolvedValue({ network: 'testnet', prepared: {
     request: { operation:'register', chain }, review: { fields: { collateralAddress: descriptor.address } },

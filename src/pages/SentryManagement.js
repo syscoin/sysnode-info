@@ -137,7 +137,7 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
   const managementChange = (name, value) => {
     invalidateIntent();
     setManagementFields(old => ({ ...old, ...(['collateralMode', 'rollover'].includes(name) ? { collateralDescriptor: '' } : {}),
-      ...(name === 'collateralMode' ? { ownerScheme: '' } : {}), [name]: value }));
+      [name]: value }));
   };
   const updateOperations = (value) => { historyRevision.current += 1; setOperations(value); };
   // One wake-up for the next expiry, even when the history is full.
@@ -421,15 +421,13 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
         if (boundRegistration && key === 'ownerAddress') continue;
         if (managementFields[key]?.trim()) changes[key] = managementFields[key].trim();
       }
-      const suiteFields = ownerSuiteChanges({ operation: managementOperation, selection: managementFields.ownerScheme,
-        incumbent: context?.node?.pqOwnerRecord ? (context.node.pqOwnerRecord.leafVersion ?? 0xc2) : undefined, address: changes.ownerAddress,
+      const suiteFields = ownerSuiteChanges({ operation: managementOperation,
+        incumbent: context?.node?.pqOwnerRecord ? context.node.pqOwnerRecord.leafVersion ?? null : undefined, address: changes.ownerAddress,
         allowRegistration: fundedRegistration || boundRegistration, capabilities: managementCaps, walletCaps });
       Object.assign(changes, suiteFields);
       if (changes.ownerAddress?.startsWith('shrincs-sha256:')) changes.ownerAddress = changes.ownerAddress.slice('shrincs-sha256:'.length);
-      if (changes.operatorPublicKey) {
-        const bytes = ['registerOperator', 'rotateOperator'].includes(managementOperation) ? 32 : 48;
-        if (!new RegExp(`^[0-9a-fA-F]{${bytes * 2}}$`).test(changes.operatorPublicKey)) throw new Error(`Enter the ${bytes}-byte operator public key.`);
-      }
+      if (changes.operatorPublicKey && !/^(?!0+$)[0-9a-fA-F]{96}$/.test(changes.operatorPublicKey))
+        throw new Error('Enter the 48-byte operator public key.');
       if (fundedRegistration || rollover) {
         changes.collateralAddress = descriptor.address;
         changes.collateralKeyCommitment = descriptor.keyCommitment;
@@ -443,10 +441,10 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
       if (managementOperation === 'register') changes.operatorRewardBasisPoints = Number(managementFields.operatorRewardBasisPoints || 0);
       if (managementOperation === 'revoke') changes.reason = Number(managementFields.reason || 0);
       if (managementOperation === 'registerOperator' || managementOperation === 'rotateOperator') {
-        changes.operatorPublicKey = (managementFields.operatorPublicKey || '').trim();
+        if (!changes.operatorPublicKey) throw new Error('Enter the 48-byte operator public key.');
         changes.childKeyCommitment = (managementFields.childKeyCommitment || '').trim();
         changes.keyVersion = Number(managementFields.keyVersion);
-        if (!/^[0-9a-fA-F]{160}$/.test(changes.childKeyCommitment)) throw new Error('The public child-key commitment must contain exactly 80 bytes of hexadecimal data.');
+        if (!/^01000200[0-9a-fA-F]{152}$/.test(changes.childKeyCommitment)) throw new Error('The public child-key commitment must be 80 bytes, version 1 and profile 2.');
       }
       const rate = Number(feeRate);
       if (!Number.isInteger(rate) || rate < 1 || rate > 1000) throw new Error('Fee rate must be 1 to 1000 satoshis per vbyte.');
@@ -635,12 +633,6 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
                 <option value="existing">Use existing legacy ECDSA collateral</option>
               </select></label>
             </div>}
-            {supportsShrincsOwner(managementCaps) && ((managementOperation === 'register' && (fundedRegistration || boundRegistration)) ||
-              managementOperation === 'updateRegistrar' || (['registerOperator', 'rotateOperator'].includes(managementOperation) && context?.node?.pqOwnerRecord)) &&
-              <label>Owner signature scheme<select value={managementFields.ownerScheme || ''} onChange={event => managementChange('ownerScheme', event.target.value)} disabled={!!busy}>
-                <option value="">{managementOperation !== 'register' && context?.node?.pqOwnerRecord ? 'Keep the current scheme' : 'Default (SLH-DSA)'}</option>
-                <option value="shrincs-sha256">SHRINCS SHA-256</option><option value="slh-shake-128s">SLH-DSA SHAKE-128s</option>
-              </select></label>}
             {managementOperation === 'register' && managementField('operatorRewardBasisPoints', 'Operator reward (basis points, 100 = 1%)', { type: 'number', min: 0, max: 10000, step: 1 })}
           </details>
           {managementOperation !== 'register' && <p>{selected ? `Selected node: ${selected.label || selected.proTxHash}` : 'Select a node from your watch list first.'}</p>}
@@ -669,7 +661,7 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
           </>}
           {(managementOperation === 'registerOperator' || managementOperation === 'rotateOperator') && <>
             {managementField('ownerAddress', 'Successor owner P2MR address (leave blank for automatic rotation)')}
-            {managementField('operatorPublicKey', 'New PQ operator public key', { required: true, maxLength: 64 })}
+            {managementField('operatorPublicKey', 'New PQ operator public key', { required: true, maxLength: 96 })}
             {managementField('keyVersion', 'New global key version', { required: true, type: 'number', min: 1, max: 4294967295, step: 1 })}
             {managementField('childKeyCommitment', 'Public child-key commitment from the node operator tool', { required: true, maxLength: 160 })}
             <p>The public commitment must belong to the prepared operator key tree. Pali signs locally with the matching imported key. Never paste a private key or seed here.</p>
@@ -719,8 +711,7 @@ export default function SentryManagement({ service: suppliedService, mobileWalle
         </form>}
       </div>}
       {request && <div className="auth-card" aria-label="Review node update"><h2>Review before signing</h2>
-        <dl>{Object.entries(request.review.changes || {}).map(([name, change]) => <React.Fragment key={name}><dt>{REVIEW_LABELS[name] || name}</dt><dd>{change.previous || 'Unregistered'} → {change.next || 'Unregistered'}</dd></React.Fragment>)}{Object.entries(request.review.fields || {}).filter(([, value]) => value !== '').map(([name, value]) => <React.Fragment key={name}><dt>{REVIEW_LABELS[name] || name}</dt><dd>{['ownerLeafVersion', 'nextOwnerLeafVersion'].includes(name) && Number(value) === 0xc6 ? 'SHRINCS SHA-256' :
-          ['ownerLeafVersion', 'nextOwnerLeafVersion'].includes(name) && Number(value) === 0xc2 ? 'SLH-DSA SHAKE-128s' : value}</dd></React.Fragment>)}<dt>Network fee (satoshis)</dt><dd>{request.review.feeSatoshis}</dd></dl>
+        <dl>{Object.entries(request.review.changes || {}).map(([name, change]) => <React.Fragment key={name}><dt>{REVIEW_LABELS[name] || name}</dt><dd>{change.previous || 'Unregistered'} → {change.next || 'Unregistered'}</dd></React.Fragment>)}{Object.entries(request.review.fields || {}).filter(([, value]) => value !== '').map(([name, value]) => <React.Fragment key={name}><dt>{REVIEW_LABELS[name] || name}</dt><dd>{['ownerLeafVersion', 'nextOwnerLeafVersion'].includes(name) && Number(value) === 0xc6 ? 'SHRINCS SHA-256' : value}</dd></React.Fragment>)}<dt>Network fee (satoshis)</dt><dd>{request.review.feeSatoshis}</dd></dl>
         {!!request.review.authorizations?.length && <><h3>Required approvals</h3><ul>{request.review.authorizations.map((authorization) => <li key={authorization.id}>{authorization.role} · {authorization.scheme}</li>)}</ul></>}
         <p>Pali independently checks the node authorities and transaction. Approve each required authority, then the network fee. No private key is shared with Sysnode.</p>
         <div className="sentry-actions"><button className="button button--primary" onClick={signAndSubmit} disabled={!!busy || !preparedCaps?.operations.includes(request.request.operation)}>Review and sign in Pali</button><button className="button button--ghost" onClick={() => invalidateIntent()} disabled={!!busy}>Cancel review</button></div>

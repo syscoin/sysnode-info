@@ -113,15 +113,17 @@ test('native funding rejects a reused receive child for change', async () => {
   await expect(createSentryService({}, wallet).fundingIdentity(nativeOptions)).rejects.toThrow(/distinct/);
 });
 test('owner suite fields use the typed registration and successor selectors', () => {
-  const opts = { selection: 'shrincs-sha256', address: 'sys1z...', capabilities, walletCaps };
+  const opts = { address: 'tsys1z...', walletCaps,
+    capabilities: { ...capabilities, network: 'testnet', chain: { genesisHash: '0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222' } } };
+  expect(supportsShrincsOwner(capabilities)).toBe(false);
   expect(ownerSuiteChanges({ ...opts, operation: 'register', allowRegistration: true })).toEqual({ ownerLeafVersion: 198 });
   expect(ownerSuiteChanges({ ...opts, operation: 'updateRegistrar' })).toEqual({ nextOwnerLeafVersion: 198 });
-  expect(ownerSuiteChanges({ ...opts, operation: 'rotateOperator', selection: 'slh-shake-128s', incumbent: 198 })).toEqual({ nextOwnerLeafVersion: 194 });
-  expect(ownerSuiteChanges({ operation: 'updateRegistrar', incumbent: 198, capabilities, walletCaps })).toEqual({});
-  expect(() => ownerSuiteChanges({ ...opts, operation: 'register', allowRegistration: false })).toThrow(/mode/);
+  expect(() => ownerSuiteChanges({ ...opts, operation: 'rotateOperator', incumbent: 194 })).toThrow(/unavailable/);
+  expect(ownerSuiteChanges({ ...opts, operation: 'updateRegistrar', incumbent: 198, address: undefined })).toEqual({});
+  expect(() => ownerSuiteChanges({ ...opts, operation: 'register', address: 'shrincs-sha256:tsys1z...', allowRegistration: false })).toThrow(/mode/);
   expect(() => ownerSuiteChanges({ ...opts, operation: 'registerOperator', capabilities: {} })).toThrow(/unavailable/);
   expect(() => ownerSuiteChanges({ ...opts, operation: 'registerOperator', walletCaps: {} })).toThrow(/Update Pali/);
-  expect(() => ownerSuiteChanges({ ...opts, operation: 'updateRegistrar', address: undefined })).toThrow(/successor owner address/);
+  expect(ownerSuiteChanges({ operation: 'register', address: 'legacy' })).toEqual({});
 });
 
 

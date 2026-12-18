@@ -7,37 +7,27 @@ const BASE = '/api/sentry/v1';
 const HASH = /^[0-9a-f]{64}$/;
 export const SHRINCS_OWNER_SCHEME = 'shrincs-sha256';
 const SHRINCS_OWNER = 0xc6;
-const SLH_OWNER = 0xc2;
 
 // The backend only sets shrincsPaymentActive after verifying Core/Blockbook
 // genesis, tip, next-block preparation and the exact SHRINCS payment suite.
 const activeShrincsNetwork = caps => caps?.shrincsPaymentActive === true ? sentryNetworkScope(caps) : null;
 export function supportsShrincsOwner(caps) {
-  return !!activeShrincsNetwork(caps) && caps.allowShrincsOwner === true && Array.isArray(caps.schemes) && caps.schemes.includes(SHRINCS_OWNER_SCHEME);
+  return !!activeShrincsNetwork(caps) && caps.network !== 'regtest' && caps.allowShrincsOwner === true && Array.isArray(caps.schemes) && caps.schemes.includes(SHRINCS_OWNER_SCHEME);
 }
 
-export function ownerSuiteChanges({ operation, selection, incumbent, address, allowRegistration, capabilities, walletCaps }) {
+export function ownerSuiteChanges({ operation, incumbent, address, allowRegistration, capabilities, walletCaps }) {
   const register = operation === 'register';
-  const managesOwner = register || ['updateRegistrar', 'registerOperator', 'rotateOperator'].includes(operation);
-  if (!managesOwner) return {};
-  if (selection && !['shrincs-sha256', 'slh-shake-128s'].includes(selection))
-    throw new Error('Unknown owner signature scheme.');
-  const activeSuite = register ? undefined : incumbent;
-  const explicitShrincs = address?.startsWith(SHRINCS_OWNER_SCHEME + ':');
-  if (explicitShrincs && address === SHRINCS_OWNER_SCHEME + ':') throw new Error('Enter the SHRINCS owner address.');
-  const suite = selection === 'shrincs-sha256' || explicitShrincs ? SHRINCS_OWNER :
-    selection === 'slh-shake-128s' ? SLH_OWNER : undefined;
-  if (explicitShrincs && selection === 'slh-shake-128s') throw new Error('The owner address prefix and selected signature scheme disagree.');
-  if (activeSuite === SHRINCS_OWNER || suite === SHRINCS_OWNER) {
-    if (!supportsShrincsOwner(capabilities) || (register && !allowRegistration))
-      throw new Error('SHRINCS ownership is unavailable for this network or registration mode.');
-    if (!Array.isArray(walletCaps?.schemes) || !walletCaps.schemes.includes(SHRINCS_OWNER_SCHEME))
-      throw new Error('Update Pali to authorize this SHRINCS owner.');
-  }
-  if (suite === undefined) return {};
-  if (!register && !address && suite !== activeSuite)
-    throw new Error('Enter the successor owner address to change signature schemes.');
-  return { [register ? 'ownerLeafVersion' : 'nextOwnerLeafVersion']: suite };
+  if (!register && !['updateRegistrar', 'registerOperator', 'rotateOperator'].includes(operation)) return {};
+  const tagged = address?.startsWith(SHRINCS_OWNER_SCHEME + ':');
+  if (tagged && address === SHRINCS_OWNER_SCHEME + ':') throw new Error('Enter the SHRINCS owner address.');
+  if (register ? !allowRegistration && !tagged : !address && incumbent === undefined) return {};
+  if ((!register && incumbent !== undefined && incumbent !== SHRINCS_OWNER) ||
+      !supportsShrincsOwner(capabilities) || (register && !allowRegistration))
+    throw new Error('SHRINCS ownership is unavailable for this network or registration mode.');
+  if (!Array.isArray(walletCaps?.schemes) || !walletCaps.schemes.includes(SHRINCS_OWNER_SCHEME))
+    throw new Error('Update Pali to authorize this SHRINCS owner.');
+  if (!register && !address) return {};
+  return { [register ? 'ownerLeafVersion' : 'nextOwnerLeafVersion']: SHRINCS_OWNER };
 }
 
 export const SENTRY_FEE_SIGNING_CAPABILITY = 'same-origin-authorized-psbt-v1';
