@@ -1,4 +1,6 @@
 import { metricFormat, metricNumber, metricText, normalizeNetworkStats, normalizeNodeHistory } from './networkStats';
+import { closingChip } from './governanceMeta';
+import { formatUtcTime } from './formatters';
 import { coldNetworkStats, validNetworkStats } from '../testFixtures/networkStats';
 
 describe('network snapshot validation', () => {
@@ -116,4 +118,21 @@ describe('network snapshot validation', () => {
     expect(metricText('$NaN')).toBe('Unavailable');
     expect(metricText({})).toBe('Unavailable');
   });
+});
+
+it('uses the same UTC instant for the governance clock and desktop label', () => {
+  const payload = validNetworkStats();
+  const nowMs = Date.UTC(2026, 11, 22, 15);
+  Object.assign(payload.stats.superblock_stats, {
+    superblock_next_epoch_sec: Date.UTC(2026, 11, 25, 17) / 1000,
+    voting_deadline_epoch_sec: nowMs / 1000 + 7200,
+    voting_deadline: 'December 22nd 2026, 12:00:00 pm',
+    superblock_date: 'December 25th 2026, 10:30:00 pm',
+  });
+  const result = normalizeNetworkStats(payload).stats.stats.superblock_stats;
+  expect(formatUtcTime(result.superblock_date)).toBe('5:00 PM');
+  expect(formatUtcTime(result.voting_deadline)).toBe('5:00 PM');
+  expect(closingChip({votingDeadline: result.voting_deadline, nowMs}).label).toBe('Selection in 2h');
+  delete payload.stats.superblock_stats.voting_deadline_epoch_sec;
+  expect(normalizeNetworkStats(payload).stats.stats.superblock_stats.voting_deadline).toBe(payload.stats.superblock_stats.voting_deadline);
 });
