@@ -13,6 +13,7 @@ import UnsavedChangesModal from '../components/UnsavedChangesModal';
 import { useAuth } from '../context/AuthContext';
 import { fetchNetworkStats } from '../lib/api';
 import {
+  MAX_WINDOW_PADDING_SEC,
   SUPERBLOCK_CYCLE_SEC,
   SUPERBLOCK_MATURITY_WINDOW_SEC,
   anchorsAreSameSuperblock,
@@ -20,6 +21,7 @@ import {
   isTightVotingWindow,
   nextSuperblockEpochSecFromStats,
 } from '../lib/governanceWindow';
+import { getNetworkParams } from '../lib/networkParams';
 import { proposalService } from '../lib/proposalService';
 import {
   MAX_DATA_SIZE,
@@ -35,6 +37,13 @@ import {
   validateBasics,
   validatePayment,
 } from '../lib/proposalForm';
+
+const isMainnet = getNetworkParams().id === 'mainnet';
+
+function paymentCountLabel(count) {
+  const unit = isMainnet ? 'month' : 'payment';
+  return count + ' ' + unit + (Number(count) === 1 ? '' : 's');
+}
 
 // NewProposal wizard — /governance/new[?draft=<id>]
 // -------------------------------------------------
@@ -1233,11 +1242,8 @@ function PaymentStep({
     <div className="proposal-wizard__panel" data-testid="wizard-panel-payment">
       <h2>Payment details</h2>
       <p className="proposal-wizard__help">
-        Specify the Syscoin address that will receive the monthly
-        superblock payment, the amount per month, and how many
-        months the proposal should run. The on-chain voting window
-        is derived automatically from the duration so it aligns
-        with the next superblock and prunes cleanly.
+        Enter the payout address, the amount per payment and the number
+        of payments. The voting window follows this network’s superblock cycle.
       </p>
 
       <label className="form-field">
@@ -1247,14 +1253,14 @@ function PaymentStep({
           value={form.paymentAddress}
           onChange={(e) => onField('paymentAddress', e.target.value)}
           onBlur={() => onBlur('paymentAddress')}
-          placeholder="sys1q…"
+          placeholder={isMainnet ? 'sys1q…' : 'tsys1q…'}
           aria-invalid={touched.paymentAddress && !!errors.paymentAddress}
           aria-describedby={
             errors.paymentAddress ? 'err-paymentAddress' : undefined
           }
           data-testid="wizard-field-address"
         />
-        <small>Syscoin mainnet address (bech32 or legacy).</small>
+        <small>Use a Syscoin address for this network.</small>
       </label>
       {touched.paymentAddress ? (
         <FieldError id="err-paymentAddress" message={errors.paymentAddress} />
@@ -1297,7 +1303,7 @@ function PaymentStep({
 
         <div className="proposal-wizard__cell">
           <label className="form-field">
-            <span>Duration (months)</span>
+            <span>Number of payments</span>
             <input
               type="number"
               min={1}
@@ -1312,8 +1318,8 @@ function PaymentStep({
               data-testid="wizard-field-count"
             />
             <small>
-              One payment per month for this many months. Max{' '}
-              {MAX_PAYMENT_COUNT}.
+              One payment per superblock (~{humanizeDurationShort(SUPERBLOCK_CYCLE_SEC)}).
+              Up to {MAX_PAYMENT_COUNT} payments.
             </small>
           </label>
           {touched.paymentCount ? (
@@ -1388,7 +1394,12 @@ function humanizeDurationShort(totalSec) {
 // trade-off before submitting.
 function TightVotingWindowNotice({ nextSuperblockSec, paymentCount }) {
   const nowSec = Math.floor(Date.now() / 1000);
-  if (!isTightVotingWindow(nowSec, nextSuperblockSec)) return null;
+  if (
+    MAX_WINDOW_PADDING_SEC <= 0 ||
+    !isTightVotingWindow(nowSec, nextSuperblockSec)
+  ) {
+    return null;
+  }
   const secondsToSb = nextSuperblockSec - nowSec;
   const n = Math.floor(Number(paymentCount));
   const hasValidCount = Number.isInteger(n) && n >= 1;
@@ -1428,7 +1439,7 @@ function TightVotingWindowNotice({ nextSuperblockSec, paymentCount }) {
             {' '}
             and pay out{' '}
             <strong data-testid="tight-voting-window-warning-paid">
-              {n - 1} month{n - 1 === 1 ? '' : 's'}
+              {paymentCountLabel(n - 1)}
             </strong>{' '}
             instead of <strong>{n}</strong>
           </>
@@ -1436,13 +1447,8 @@ function TightVotingWindowNotice({ nextSuperblockSec, paymentCount }) {
         .
       </p>
       <p>
-        If you need the full duration you requested, consider
-        waiting for the next superblock cycle (~{cycleLabel}) so
-        masternodes have time to see and vote on the proposal
-        before the next payment list locks in. You can also
-        proceed anyway — Prepare is still enabled — if you've
-        coordinated with operators or are OK with one fewer
-        payment.
+        To allow more time for voting, wait until this superblock passes.
+        The next payment cycle lasts ~{cycleLabel}.
       </p>
     </div>
   );
@@ -1462,6 +1468,22 @@ function WindowPreview({
   statsError,
   onRetryStats,
 }) {
+  if (MAX_WINDOW_PADDING_SEC <= 0) {
+    return (
+      <div
+        className="proposal-wizard__window-preview proposal-wizard__window-preview--error"
+        role="alert"
+        data-testid="window-unavailable"
+      >
+        <strong>Voting window unavailable</strong>
+        <p className="proposal-wizard__help">
+          This network’s ~{humanizeDurationShort(SUPERBLOCK_CYCLE_SEC)} superblock
+          cycle is too short to isolate the requested payments. You can save
+          a draft, but Prepare is unavailable.
+        </p>
+      </div>
+    );
+  }
   // Treat `!isAnchorLive` as equivalent to "no anchor" — a cached
   // anchor whose timestamp has already elapsed is not usable as a
   // live reference (Codex PR20 round 6 P2). The wall-clock tick
@@ -1529,23 +1551,22 @@ function WindowPreview({
         </time>
       </p>
       <p className="proposal-wizard__help">
-        Anchored to the next superblock (
-        {new Date(nextSuperblockSec * 1000).toUTCString()}). The start
-        is placed ~{humanizeDurationShort(Math.floor(SUPERBLOCK_CYCLE_SEC / 2))}{' '}
-        before the first payout and the end ~{humanizeDurationShort(Math.floor(SUPERBLOCK_CYCLE_SEC / 2))}{' '}
-        after the last so each payment lands safely inside the window
-        and the proposal prunes cleanly afterwards.
+        The next superblock is projected for{' '}
+        {new Date(nextSuperblockSec * 1000).toUTCString()}. The window starts
+        ~{humanizeDurationShort(derivedWindow.padding)} before the first projected
+        payout and ends ~{humanizeDurationShort(derivedWindow.padding)} after the last.
       </p>
     </div>
   );
 }
 
-// Format a UNIX-seconds timestamp as a short UTC calendar date. We
-// intentionally drop the time portion in the schedule breakdown
-// because the superblock-to-wall-clock projection drifts by a few
-// hours and the clock portion would imply false precision.
+// Dates alone would make several short-cycle payouts appear identical.
 function formatUtcDate(epochSec) {
   if (!Number.isFinite(epochSec) || epochSec <= 0) return '';
+  if (SUPERBLOCK_CYCLE_SEC < 86400) {
+    const iso = new Date(epochSec * 1000).toISOString();
+    return iso.slice(0, 16).replace('T', ' ') + ' UTC';
+  }
   try {
     return new Intl.DateTimeFormat('en-US', {
       year: 'numeric',
@@ -1685,8 +1706,7 @@ function ReviewStep({
         <dd data-testid="review-amount">{form.paymentAmount} SYS</dd>
         <dt>Duration</dt>
         <dd data-testid="review-count">
-          {form.paymentCount} month
-          {Number(form.paymentCount) === 1 ? '' : 's'}
+          {paymentCountLabel(form.paymentCount)}
         </dd>
         {totalBudgetSys ? (
           <>
@@ -1719,11 +1739,9 @@ function ReviewStep({
             Projected payment schedule
           </h3>
           <p className="proposal-wizard__help">
-            One payment per Syscoin superblock, starting at the
-            next superblock. Actual payout timing drifts a few hours
-            either way depending on network hash-rate; the voting
-            window leaves ~{humanizeDurationShort(Math.floor(SUPERBLOCK_CYCLE_SEC / 2))}{' '}
-            of margin on each side.
+            The schedule assumes one payment per superblock. Actual times
+            can vary with the network hash rate. The voting window includes
+            ~{humanizeDurationShort(derivedWindow.padding)} on each side.
           </p>
           <ol
             className="proposal-wizard__schedule-list"
