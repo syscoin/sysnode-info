@@ -102,7 +102,7 @@ function ProposalRow({
   nowMs,
 }) {
   const [feedback, setFeedback] = useState('');
-  const passing = fundingStatus(proposal, fundingFresh);
+  const passing = fundingStatus(proposal, fundingFresh, threshold);
   const netYes = proposal.AbsoluteYesCount;
   const mainnet = getNetworkParams().id === 'mainnet';
   const yesVotes = Number(proposal.YesCount || 0);
@@ -403,8 +403,8 @@ export default function Governance() {
   const context = currentFundingContext(fundingContext, currentTime);
   const fundingFresh = Number.isFinite(feedUpdatedAt) && currentTime - feedUpdatedAt <= FUNDING_MAX_AGE_MS &&
     (!fundingContext || context !== null);
-  const supportAvailable = fundingFresh && proposals.some((proposal) => fundingStatus(proposal) !== null);
   const threshold = requiredVotes(context);
+  const supportAvailable = proposals.some((proposal) => fundingStatus(proposal, fundingFresh, threshold) !== null);
   useEffect(() => {
     if (!supportAvailable) setFilter('all');
   }, [supportAvailable]);
@@ -434,7 +434,7 @@ export default function Governance() {
     [superblockStats, nowMs, governanceFresh]
   );
   const visibleProposals = proposals.filter(function filterProposal(proposal) {
-    const passing = fundingStatus(proposal, fundingFresh);
+    const passing = fundingStatus(proposal, fundingFresh, threshold);
     const matchesQuery = !query
       ? true
       : `${proposal.name} ${proposal.title || ''}`
@@ -657,6 +657,7 @@ export default function Governance() {
                 summaryMap={summaryMap}
                 ownedCount={ownedCount}
                 fundingFresh={fundingFresh}
+                threshold={threshold}
                 onJumpToProposal={jumpToProposal}
                 isVaultLocked={isVaultLockedForHero}
               />

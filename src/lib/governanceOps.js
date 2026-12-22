@@ -73,6 +73,7 @@ export function computeOpsStats({
   summaryMap,
   ownedCount,
   fundingFresh = true,
+  threshold = null,
 }) {
   const list = Array.isArray(proposals) ? proposals : [];
   const total = list.length;
@@ -83,8 +84,9 @@ export function computeOpsStats({
   let watching = null;
   let nextUnvotedKey = null;
 
-  if (fundingFresh && list.every((proposal) => fundingStatus(proposal) !== null)) {
-    passing = list.filter((proposal) => fundingStatus(proposal)).length;
+  const decisions = list.map((proposal) => fundingStatus(proposal, fundingFresh, threshold));
+  if (fundingFresh && !decisions.includes(null)) {
+    passing = decisions.filter(Boolean).length;
     watching = total - passing;
   }
 

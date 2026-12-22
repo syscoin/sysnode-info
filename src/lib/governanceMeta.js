@@ -5,8 +5,15 @@ import { sysToSatsString } from './proposalForm';
 
 // Core weights the ready roster and applies a minimum quorum. An enabled
 // node count cannot tell us whether this proposal met the funding threshold.
-export function fundingStatus(proposal, fresh = true) {
-  return fresh && typeof proposal?.fCachedFunding === 'boolean' ? proposal.fCachedFunding : null;
+export function fundingStatus(proposal, fresh = true, threshold = null) {
+  if (!fresh || typeof proposal?.fCachedFunding !== 'boolean') return null;
+  // Votes can propagate before Core refreshes its cache, even at a stable
+  // tip. Neither side of that disagreement is a current funding decision.
+  if (threshold !== null) {
+    const votes = proposal.AbsoluteYesCount;
+    if (!Number.isSafeInteger(votes) || proposal.fCachedFunding !== (votes >= threshold)) return null;
+  }
+  return proposal.fCachedFunding;
 }
 
 export function requiredVotes(context) {
@@ -140,11 +147,11 @@ export function computeOverBudgetMap({ proposals, context } = {}) {
     if (p?.ObectType !== 1) continue;
     const { start_epoch: start, end_epoch: end, AbsoluteYesCount: yes } = p;
     if (!Number.isSafeInteger(yes)) return null;
-    if (yes < threshold) continue;
+    if (yes < threshold && p.fCachedFunding !== true) continue;
     if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(end) || end <= start) return null;
     if (payout < start - SUPERBLOCK_FUDGE_SEC || payout > end + SUPERBLOCK_FUDGE_SEC) continue;
     // Only Core-validated proposals establish a usable destination.
-    if (fundingStatus(p) !== true || p.fBlockchainValidity !== true ||
+    if (fundingStatus(p, true, threshold) !== true || p.fBlockchainValidity !== true ||
         p.fCachedValid !== true || p.fCachedDelete !== false ||
         typeof p.payment_address !== 'string' || !p.payment_address.trim() ||
         typeof p.Key !== 'string' || !/^[a-f0-9]{64}$/i.test(p.Key)) return null;
@@ -174,11 +181,10 @@ export function computeOverBudgetMap({ proposals, context } = {}) {
 }
 
 export function marginChip({ proposal, context } = {}) {
-  const passing = fundingStatus(proposal);
-  const votes = proposal?.AbsoluteYesCount;
   const threshold = requiredVotes(context);
-  if (passing === null || threshold === null || !Number.isSafeInteger(votes) ||
-      passing !== (votes >= threshold)) return null;
+  const passing = fundingStatus(proposal, true, threshold);
+  if (passing === null || threshold === null) return null;
+  const votes = proposal.AbsoluteYesCount;
   const distance = Math.abs(votes - threshold);
   // Keep the historical proximity band of roughly 1.5% of the voting
   // roster, measured against the effective threshold in whole votes.

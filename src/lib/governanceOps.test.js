@@ -205,6 +205,14 @@ describe('computeOpsStats', () => {
     expect(stats.watching).toBe(1);
   });
 
+  test('a cached flag disagreeing with the effective threshold leaves the split unknown', () => {
+    const stale = { ...p1, AbsoluteYesCount: 5, fCachedFunding: false };
+    const data = { proposals: [stale], summaryMap: new Map(), ownedCount: 1, threshold: 1 };
+    expect(computeOpsStats(data)).toMatchObject({ passing: null, watching: null, needsVote: 1 });
+    const fresh = { ...stale, fCachedFunding: true };
+    expect(computeOpsStats({ ...data, proposals: [fresh] })).toMatchObject({ passing: 1, watching: 0 });
+  });
+
   test('stale funding data leaves passing/watching as null', () => {
     const stats = computeOpsStats({
       proposals: [p1, p2],

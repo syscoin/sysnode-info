@@ -165,6 +165,7 @@ describe('Core funding decisions', () => {
     const p = request('a', 220, '2000');
     expect(computeOverBudgetMap()).toBeNull();
     expect(project([p, p])).toBeNull();
+    expect(project([{ ...p, AbsoluteYesCount: 209, fCachedFunding: true }])).toBeNull();
     for (const invalid of [null, NaN, -1, 0, '1.000000001', '1e-8', '3 SYS', ' 50']) {
       expect(project([p], { budget: invalid })).toBeNull();
       expect(project([{ ...p, payment_amount: invalid }])).toBeNull();

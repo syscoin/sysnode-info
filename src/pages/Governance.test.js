@@ -227,6 +227,29 @@ test('210 net yes votes passes at 2100 and all support filters agree with Core',
   expect(screen.queryByText('No flag')).not.toBeInTheDocument();
 });
 
+test('a funding flag awaiting refresh appears in neither support filter', () => {
+  useAuth.mockReturnValue({ isAuthenticated: false, user: null });
+  const data = baseData({ proposals: [
+    makeProposal({ title: 'New vote', AbsoluteYesCount: 5, fCachedFunding: false }),
+    makeProposal({ title: 'Vote removed', Key: 'b'.repeat(64), AbsoluteYesCount: 0, fCachedFunding: true }),
+    makeProposal({ title: 'Ready', Key: 'c'.repeat(64), AbsoluteYesCount: 1, fCachedFunding: true }),
+  ] });
+  // The Linux functional test returned five votes with a stale false flag
+  // at a stable tip. A tip comparison alone cannot catch this lag.
+  Object.assign(data.fundingContext, { minQuorum: 1, fundingThreshold: 0 });
+  useGovernanceData.mockReturnValue(data);
+  renderPage();
+  expect(screen.getByText('5 / 1')).toBeInTheDocument();
+  expect(screen.getAllByText('Support unavailable')).toHaveLength(2);
+  expect(screen.queryByText('Not Enough Votes')).not.toBeInTheDocument();
+  expect(screen.getByText('Budget projection unavailable')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Passing' }));
+  expect(screen.getByText('Ready')).toBeInTheDocument();
+  expect(screen.queryByText('Vote removed')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Not Passing' }));
+  expect(screen.queryByText('New vote')).not.toBeInTheDocument();
+});
+
 test('a filtered list still counts higher-ranked requests and skips unaffordable ones', () => {
   useAuth.mockReturnValue({ isAuthenticated: false, user: null });
   const data = baseData({ proposals: [
