@@ -155,3 +155,34 @@ for (const arrayHeaders of [true, false]) {
     }
   });
 }
+
+// CRA replaces process.env during bundling. Browsers have no Node process global.
+for (const [network, cycleBlocks, maturityBlocks] of [
+  ['mainnet', 17520, 1728], ['testnet', 60, 20], ['regtest', 10, 5],
+]) test('browser build uses the ' + network + ' governance window', async t => {
+  const webpack = require('webpack');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sysnode-window-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const entry = path.join(dir, 'window.js');
+  const lib = path.resolve(__dirname, '../src/lib');
+  fs.writeFileSync(entry, [
+    'import { getNetworkParams } from ' + JSON.stringify(path.join(lib, 'networkParams.js')) + ';',
+    'import { SUPERBLOCK_CYCLE_SEC, SUPERBLOCK_MATURITY_WINDOW_SEC } from ' +
+      JSON.stringify(path.join(lib, 'governanceWindow.js')) + ';',
+    'globalThis.windowSeconds = [getNetworkParams().id, SUPERBLOCK_CYCLE_SEC, SUPERBLOCK_MATURITY_WINDOW_SEC];',
+  ].join('\n'));
+  const stats = await new Promise((resolve, reject) => webpack({
+    mode: 'production',
+    target: 'web',
+    devtool: false,
+    entry,
+    output: { path: dir, filename: 'browser.js' },
+    plugins: [new webpack.DefinePlugin({ 'process.env': {
+      NODE_ENV: JSON.stringify('production'), REACT_APP_NETWORK: JSON.stringify(network),
+    } })],
+  }, (err, result) => err ? reject(err) : resolve(result)));
+  assert.equal(stats.hasErrors(), false, stats.toString({ all: false, errors: true }));
+  const browser = {};
+  vm.runInNewContext(fs.readFileSync(path.join(dir, 'browser.js'), 'utf8'), browser);
+  assert.deepEqual(Array.from(browser.windowSeconds), [network, cycleBlocks * 150, maturityBlocks * 150]);
+});

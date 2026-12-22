@@ -74,12 +74,9 @@ export function resolveNetworkId(raw) {
 // Returns a frozen params record for the active network. Safe to
 // call repeatedly — the resolution is purely a lookup.
 export function getNetworkParams() {
-  const id = resolveNetworkId(
-    typeof process !== 'undefined' && process.env
-      ? process.env.REACT_APP_NETWORK
-      : undefined
-  );
-  return NETWORK_PARAMS[id];
+  // CRA inlines this expression. Checking for a runtime process object
+  // would discard the configured network in a browser.
+  return NETWORK_PARAMS[resolveNetworkId(process.env.REACT_APP_NETWORK)];
 }
 
 // Map of supported ids → params, exported for tests that want to
