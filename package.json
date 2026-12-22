@@ -12,7 +12,7 @@
     "@noble/secp256k1": "^2.3.0",
     "@scure/base": "^1.2.6",
     "@scure/bip32": "^2.2.0",
-    "@sidhujag/sysweb3-sentry": "0.1.6",
+    "@sidhujag/sysweb3-sentry": "https://raw.githubusercontent.com/sidhujag/sysweb3/7b34685804da8e7057712f155e5744c783a10372/sidhujag-sysweb3-sentry-0.1.7-rc.1.tgz",
     "@walletconnect/sign-client": "2.26.0",
     "axios": "^1.4.0",
     "chart.js": "^4.3.0",
