@@ -89,11 +89,17 @@ function makeProposal(overrides = {}) {
     name: 'Sponsor',
     title: 'Demo proposal',
     AbsoluteYesCount: 0,
+    fCachedFunding: (overrides.AbsoluteYesCount ?? 0) >= 100,
+    ObectType: 1,
+    payment_address: 'recipient',
+    fBlockchainValidity: true,
+    fCachedValid: true,
+    fCachedDelete: false,
     YesCount: 0,
     NoCount: 0,
     payment_amount: '100',
-    start_epoch: 1700000000,
-    end_epoch: 1702592000,
+    start_epoch: Math.floor(Date.now() / 1000),
+    end_epoch: Math.floor(Date.now() / 1000) + 2592000,
     CreationTime: 1699000000,
     url: 'https://example.invalid/proposal',
     ...overrides,
@@ -101,7 +107,7 @@ function makeProposal(overrides = {}) {
 }
 
 function baseData(overrides = {}) {
-  return {
+  const data = {
     error: '',
     loading: false,
     proposals: [makeProposal()],
@@ -115,7 +121,17 @@ function baseData(overrides = {}) {
         },
       },
     },
+    feedUpdatedAt: Date.now(),
     ...overrides,
+  };
+  return {
+    candidateProposals: data.proposals,
+    fundingContext: {
+      bestBlockHash: 'c'.repeat(64), chain: 'main', observedAt: Math.floor(Date.now() / 1000),
+      height: 2395, nextSuperblock: 2400, minQuorum: 10, fundingThreshold: 100,
+      budget: data.stats?.stats?.superblock_stats?.budget,
+    },
+    ...data,
   };
 }
 
@@ -166,7 +182,7 @@ beforeEach(() => {
 
 test('unavailable statistics keep the proposal visible without false zero support or budget', () => {
   useAuth.mockReturnValue({ isAuthenticated: false, user: null });
-  useGovernanceData.mockReturnValue(baseData({ stats: null, proposalsLoaded: true,
+  useGovernanceData.mockReturnValue(baseData({ stats: null, feedUpdatedAt: null, fundingContext: null, proposalsLoaded: true,
     groups: { node: { status: 'unavailable', updatedAt: null }, governance: { status: 'unavailable', updatedAt: null } } }));
   renderPage();
   expect(screen.getByText('Demo proposal')).toBeInTheDocument();
@@ -178,14 +194,73 @@ test('unavailable statistics keep the proposal visible without false zero suppor
   expect(screen.getByText('Monthly Budget').parentElement).toHaveTextContent('Unavailable');
 });
 
-test('a real zero enabled denominator is undefined support, not a failed proposal', () => {
+test('a missing funding flag is unavailable even if the enabled count is zero', () => {
   useAuth.mockReturnValue({ isAuthenticated: false, user: null });
   const data = baseData();
   data.stats.stats.mn_stats.enabled = 0;
+  delete data.proposals[0].fCachedFunding;
   useGovernanceData.mockReturnValue(data);
   renderPage();
   expect(screen.getByText('Support unavailable')).toBeInTheDocument();
   expect(screen.queryByText('Not Enough Votes')).not.toBeInTheDocument();
+});
+
+test('210 net yes votes passes at 2100 and all support filters agree with Core', () => {
+  useAuth.mockReturnValue({ isAuthenticated: false, user: null });
+  const data = baseData({ proposals: [
+    makeProposal({ title: 'Exact', AbsoluteYesCount: 210, fCachedFunding: true }),
+    makeProposal({ Key: 'b'.repeat(64), title: 'Below', AbsoluteYesCount: 209, fCachedFunding: false }),
+    makeProposal({ Key: 'c'.repeat(64), title: 'No flag', AbsoluteYesCount: 500, fCachedFunding: null }),
+  ] });
+  data.stats.stats.mn_stats.enabled = 2100;
+  data.fundingContext.fundingThreshold = 210;
+  useGovernanceData.mockReturnValue(data);
+  renderPage();
+  expect(screen.getByText('210 / 210')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Passing' }));
+  expect(screen.getByText('Exact')).toBeInTheDocument();
+  expect(screen.queryByText('Below')).not.toBeInTheDocument();
+  expect(screen.queryByText('No flag')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Not Passing' }));
+  expect(screen.getByText('Below')).toBeInTheDocument();
+  expect(screen.queryByText('Exact')).not.toBeInTheDocument();
+  expect(screen.queryByText('No flag')).not.toBeInTheDocument();
+});
+
+test('a filtered list still counts higher-ranked requests and skips unaffordable ones', () => {
+  useAuth.mockReturnValue({ isAuthenticated: false, user: null });
+  const data = baseData({ proposals: [
+    makeProposal({ title: 'Large', AbsoluteYesCount: 300, payment_amount: '1600000' }),
+    makeProposal({ Key: 'b'.repeat(64), title: 'Skip', AbsoluteYesCount: 250, payment_amount: '800000' }),
+    makeProposal({ Key: 'c'.repeat(64), title: 'Fits', AbsoluteYesCount: 210, payment_amount: '300000' }),
+  ] });
+  data.fundingContext.budget = 2000000;
+  useGovernanceData.mockReturnValue(data);
+  renderPage();
+  expect(screen.getByText('Projected ceiling 2,200,000 SYS')).toBeInTheDocument();
+  expect(screen.getAllByText('Over budget')).toHaveLength(1);
+  fireEvent.change(screen.getByPlaceholderText(/search/i), { target: { value: 'Skip' } });
+  expect(screen.getByText('Over budget')).toBeInTheDocument();
+  fireEvent.change(screen.getByPlaceholderText(/search/i), { target: { value: 'Fits' } });
+  expect(screen.queryByText('Over budget')).not.toBeInTheDocument();
+});
+
+test.each(['testnet', 'regtest'])('%s reports the padded window and a per-payment amount', (network) => {
+  const previous = process.env.REACT_APP_NETWORK;
+  try {
+    process.env.REACT_APP_NETWORK = network;
+    useAuth.mockReturnValue({ isAuthenticated: false, user: null });
+    useGovernanceData.mockReturnValue(baseData({ fundingContext: null,
+      proposals: [makeProposal({ start_epoch: 1700000000, end_epoch: 1700012480 })] }));
+    renderPage();
+    expect(screen.getByText('3h 28m')).toBeInTheDocument();
+    expect(screen.getByText('100 SYS/payment')).toBeInTheDocument();
+    expect(screen.getByText('Budget per cycle')).toBeInTheDocument();
+    expect(screen.queryByText(/month/i)).not.toBeInTheDocument();
+  } finally {
+    if (previous === undefined) delete process.env.REACT_APP_NETWORK;
+    else process.env.REACT_APP_NETWORK = previous;
+  }
 });
 
 describe('Governance page — cohort affordances', () => {
@@ -722,7 +797,7 @@ describe('Governance page — proposal metadata chips', () => {
   test('over-budget chip only decorates the proposals below the ranking cutline', () => {
     useAuth.mockReturnValue({ isAuthenticated: false, user: null });
     // Two passing proposals (12% and 15% support) each requesting
-    // 80 SYS against a 100 SYS ceiling. Rank 1 (15%) stays inside
+    // 80 SYS against a 110 SYS ceiling. Rank 1 (15%) stays inside
     // the budget; rank 2 (12%) sits past the cutline → over-budget.
     const A = 'a'.repeat(64);
     const B = 'b'.repeat(64);

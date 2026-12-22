@@ -1,7 +1,7 @@
 import { classifyProposal, computeOpsStats } from './governanceOps';
 
 function mkProposal({ key, absoluteYes = 0 }) {
-  return { Key: key, AbsoluteYesCount: absoluteYes };
+  return { Key: key, AbsoluteYesCount: absoluteYes, fCachedFunding: absoluteYes >= 100 };
 }
 
 function mkSummaryMap(rows) {
@@ -120,7 +120,7 @@ describe('computeOpsStats', () => {
       proposals: [],
       summaryMap: new Map(),
       ownedCount: 5,
-      enabledCount: 1000,
+      fundingFresh: true,
     });
     expect(stats).toMatchObject({
       total: 0,
@@ -136,7 +136,6 @@ describe('computeOpsStats', () => {
   });
 
   test('counts voted, needs-vote, and passing buckets', () => {
-    // enabledCount=1000 → 10% threshold = absoluteYes > 100 to pass.
     const map = mkSummaryMap([
       baseRow({
         proposalHash: p1.Key,
@@ -158,7 +157,7 @@ describe('computeOpsStats', () => {
       proposals: [p1, p2, p3],
       summaryMap: map,
       ownedCount: 2,
-      enabledCount: 1000,
+      fundingFresh: true,
     });
     expect(stats.total).toBe(3);
     expect(stats.applicable).toBe(3);
@@ -185,7 +184,7 @@ describe('computeOpsStats', () => {
       proposals: [p3, p2, p1],
       summaryMap: map,
       ownedCount: 2,
-      enabledCount: 1000,
+      fundingFresh: true,
     });
     expect(stats.nextUnvotedKey).toBe(p3.Key);
   });
@@ -195,7 +194,7 @@ describe('computeOpsStats', () => {
       proposals: [p1, p2, p3],
       summaryMap: new Map(),
       ownedCount: 0,
-      enabledCount: 1000,
+      fundingFresh: true,
     });
     expect(stats.applicable).toBe(0);
     expect(stats.voted).toBe(0);
@@ -206,12 +205,12 @@ describe('computeOpsStats', () => {
     expect(stats.watching).toBe(1);
   });
 
-  test('unknown enabledCount leaves passing/watching as null', () => {
+  test('stale funding data leaves passing/watching as null', () => {
     const stats = computeOpsStats({
       proposals: [p1, p2],
       summaryMap: new Map(),
       ownedCount: 2,
-      enabledCount: null,
+      fundingFresh: false,
     });
     expect(stats.passing).toBeNull();
     expect(stats.watching).toBeNull();
@@ -236,7 +235,7 @@ describe('computeOpsStats', () => {
       proposals: [p1, p2],
       summaryMap: map,
       ownedCount: 2,
-      enabledCount: 1000,
+      fundingFresh: true,
     });
     expect(stats.nextUnvotedKey).toBeNull();
     expect(stats.progressPercent).toBe(100);

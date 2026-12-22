@@ -58,6 +58,27 @@ describe('ProposalStatus', () => {
     jest.useRealTimers();
   });
 
+  test('testnet shows the submitted count and the amount for each payment', async () => {
+    const previous = process.env.REACT_APP_NETWORK;
+    try {
+      process.env.REACT_APP_NETWORK = 'testnet';
+      proposalService.getSubmission.mockResolvedValueOnce({
+        id: 7, status: 'awaiting_collateral', title: 'Two payments', name: 'two-payments',
+        proposalHash: 'aa'.repeat(32), paymentAddress: 'tsys1qexample',
+        paymentAmountSats: '100000000000', paymentCount: 2,
+        startEpoch: 1700000000, endEpoch: 1700012480,
+        collateralTxid: 'bb'.repeat(32), collateralConfs: 3,
+      });
+      await renderAt(7);
+      expect(await screen.findByText('Amount per payment')).toBeInTheDocument();
+      expect(screen.getByText('Number of payments').nextElementSibling).toHaveTextContent('2');
+      expect(screen.queryByText('Amount per month')).not.toBeInTheDocument();
+    } finally {
+      if (previous === undefined) delete process.env.REACT_APP_NETWORK;
+      else process.env.REACT_APP_NETWORK = previous;
+    }
+  });
+
   test('renders awaiting_collateral with conf counter', async () => {
     proposalService.getSubmission.mockResolvedValueOnce({
       id: 7,

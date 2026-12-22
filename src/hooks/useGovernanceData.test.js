@@ -44,6 +44,29 @@ describe('governance feed eligibility', () => {
 
   afterEach(() => jest.restoreAllMocks());
 
+  test('retains the full candidate list but only displays eligible proposals', async () => {
+    const fundingContext = {
+      chain: 'main', bestBlockHash: 'd'.repeat(64), observedAt: NOW / 1000,
+      height: 2395, nextSuperblock: 2400, budget: 2000000, minQuorum: 10, fundingThreshold: 210,
+    };
+    const active = proposal({ fCachedFunding: true });
+    const grace = proposal({ Key: 'c'.repeat(64), end_epoch: NOW / 1000 - 60 });
+    fetchGovernanceFeed.mockResolvedValue({ proposals: [active, grace], fundingContext });
+    render(<SnapshotProbe />);
+    await waitFor(() => expect(JSON.parse(screen.getByTestId('snapshot').textContent)).toMatchObject({
+      proposals: [active], candidateProposals: [active, grace], fundingContext, feedUpdatedAt: NOW,
+    }));
+  });
+
+  test('a changing tip preserves active rows without stale funding decisions', async () => {
+    const active = proposal({ fCachedFunding: true });
+    fetchGovernanceFeed.mockResolvedValue({ proposals: [active], fundingContext: null });
+    render(<SnapshotProbe />);
+    await waitFor(() => expect(JSON.parse(screen.getByTestId('snapshot').textContent)).toMatchObject({
+      proposals: [active], fundingContext: null, feedUpdatedAt: null,
+    }));
+  });
+
   test('does not blacklist a data hash when its dates and validity are supported', async () => {
     fetchGovernanceFeed.mockResolvedValue([proposal({ Hash: EXCLUDED_BEFORE })]);
     render(<Probe />);

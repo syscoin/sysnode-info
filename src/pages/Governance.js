@@ -13,7 +13,13 @@ import useGovernanceData from '../hooks/useGovernanceData';
 import { useGovernanceReceipts } from '../hooks/useGovernanceReceipts';
 import { cohortChip } from '../lib/governanceCohort';
 import {
+  FUNDING_MAX_AGE_MS,
+  candidateLimit,
   closingChip,
+  currentFundingContext,
+  formatProposalDuration,
+  fundingStatus,
+  requiredVotes,
   computeOverBudgetMap,
   marginChip,
 } from '../lib/governanceMeta';
@@ -22,12 +28,11 @@ import {
   formatDayMonth,
   formatDateFromEpoch,
   formatNumber,
-  formatPercent,
   formatUtcTime,
-  getProposalDurationMonths,
   parseNumber,
 } from '../lib/formatters';
-import { metricDate, metricFormat, metricNumber } from '../lib/networkStats';
+import { getNetworkParams } from '../lib/networkParams';
+import { metricDate, metricFormat } from '../lib/networkStats';
 
 // Governance page.
 //
@@ -86,7 +91,8 @@ function verifiedAgo(verifiedAt, nowMs) {
 
 function ProposalRow({
   proposal,
-  enabledCount,
+  fundingFresh,
+  threshold,
   isAuthenticated,
   onVote,
   cohort,
@@ -96,17 +102,13 @@ function ProposalRow({
   nowMs,
 }) {
   const [feedback, setFeedback] = useState('');
-  const supportPercent = enabledCount > 0
-    ? (Number(proposal.AbsoluteYesCount || 0) / enabledCount) * 100
-    : null;
+  const passing = fundingStatus(proposal, fundingFresh);
+  const netYes = proposal.AbsoluteYesCount;
+  const mainnet = getNetworkParams().id === 'mainnet';
   const yesVotes = Number(proposal.YesCount || 0);
   const noVotes = Number(proposal.NoCount || 0);
-  const passing = supportPercent === null ? null : supportPercent > 10;
   const paymentAmount = parseNumber(proposal.payment_amount);
-  const durationMonths = getProposalDurationMonths(
-    proposal.start_epoch,
-    proposal.end_epoch
-  );
+  const duration = formatProposalDuration(proposal.start_epoch, proposal.end_epoch);
 
   useEffect(
     function clearFeedback() {
@@ -247,17 +249,20 @@ function ProposalRow({
 
       <div className="proposal-row__metric">
         <span className="proposal-row__metric-label">Budget</span>
-        <strong>{`${formatCompactNumber(paymentAmount)} SYS/month`}</strong>
+        <strong>{`${formatCompactNumber(paymentAmount)} SYS/${mainnet ? 'month' : 'payment'}`}</strong>
       </div>
 
       <div className="proposal-row__metric">
         <span className="proposal-row__metric-label">Duration</span>
-        <strong>{`${durationMonths} ${durationMonths === 1 ? 'month' : 'months'}`}</strong>
+        <strong>{duration}</strong>
       </div>
 
       <div className="proposal-row__metric">
-        <span className="proposal-row__metric-label">Support</span>
-        <strong>{metricFormat(supportPercent, formatPercent, 2)}</strong>
+        <span className="proposal-row__metric-label">Net yes</span>
+        <strong title={threshold === null ? 'Net yes votes' : 'Net yes votes / minimum for funding consideration'}>
+          {Number.isSafeInteger(netYes) ? formatNumber(netYes) : 'Unavailable'}
+          {Number.isSafeInteger(netYes) && threshold !== null && ` / ${formatNumber(threshold)}`}
+        </strong>
       </div>
 
       <div className="proposal-row__metric">
@@ -359,6 +364,9 @@ export default function Governance() {
     stats,
     groups,
     proposalsLoaded,
+    candidateProposals,
+    fundingContext,
+    feedUpdatedAt,
     refresh: refreshGovernanceFeed,
   } = useGovernanceData();
   const { isAuthenticated } = useAuth();
@@ -387,35 +395,28 @@ export default function Governance() {
     return m;
   }, [proposals]);
 
-  const networkStats = stats && stats.stats ? stats.stats.mn_stats : null;
   const superblockStats = stats && stats.stats ? stats.stats.superblock_stats : null;
   const hasFeed = proposalsLoaded === undefined ? Boolean(stats) : proposalsLoaded;
-  const nodeStatus = groups?.node?.status;
   const governanceStatus = groups?.governance?.status;
-  const nodeFresh = !nodeStatus || nodeStatus === 'ready' || nodeStatus === 'unverified';
   const governanceFresh = !governanceStatus || governanceStatus === 'ready' || governanceStatus === 'unverified';
-  const enabledCount = nodeFresh ? metricNumber(networkStats && networkStats.enabled) : null;
+  const currentTime = Math.max(nowMs, feedUpdatedAt ?? 0);
+  const context = currentFundingContext(fundingContext, currentTime);
+  const fundingFresh = Number.isFinite(feedUpdatedAt) && currentTime - feedUpdatedAt <= FUNDING_MAX_AGE_MS &&
+    (!fundingContext || context !== null);
+  const supportAvailable = fundingFresh && proposals.some((proposal) => fundingStatus(proposal) !== null);
+  const threshold = requiredVotes(context);
   useEffect(() => {
-    if (!(enabledCount > 0)) setFilter('all');
-  }, [enabledCount]);
+    if (!supportAvailable) setFilter('all');
+  }, [supportAvailable]);
   const requestedBudget = proposals.reduce(function sumBudget(total, proposal) {
     return total + Number(proposal.payment_amount || 0);
   }, 0);
 
-  // Feed-wide over-budget computation: precomputed once per render
-  // so each ProposalRow can look its chip up by hash in O(1)
-  // without reiterating the whole feed. Rebuilds on any change to
-  // proposals / enabledCount / budget; all three are referentially
-  // stable between fetches so the memo hit rate is high.
   const overBudgetMap = useMemo(
-    () =>
-      computeOverBudgetMap({
-        proposals,
-        enabledCount,
-        budget: governanceFresh && superblockStats ? metricNumber(superblockStats.budget) : null,
-      }),
-    [proposals, enabledCount, superblockStats, governanceFresh]
+    () => computeOverBudgetMap({ proposals: candidateProposals, context }),
+    [candidateProposals, context]
   );
+  const candidateBudget = candidateLimit(context?.budget);
 
   // Per-row selection chip depends on the estimated trigger-selection time AND
   // the current time, so it's memoized on both and re-derived once
@@ -433,9 +434,7 @@ export default function Governance() {
     [superblockStats, nowMs, governanceFresh]
   );
   const visibleProposals = proposals.filter(function filterProposal(proposal) {
-    const supportPercent = enabledCount > 0
-      ? (Number(proposal.AbsoluteYesCount || 0) / enabledCount) * 100
-      : null;
+    const passing = fundingStatus(proposal, fundingFresh);
     const matchesQuery = !query
       ? true
       : `${proposal.name} ${proposal.title || ''}`
@@ -447,11 +446,11 @@ export default function Governance() {
     }
 
     if (filter === 'passing') {
-      return supportPercent !== null && supportPercent > 10;
+      return passing === true;
     }
 
     if (filter === 'watch') {
-      return supportPercent !== null && supportPercent <= 10;
+      return passing === false;
     }
 
     return true;
@@ -586,12 +585,16 @@ export default function Governance() {
               <small>Vote Today!</small>
             </div>
             <div className="governance-summary__item">
-              <span>Monthly Budget</span>
+              <span>{getNetworkParams().id === 'mainnet' ? 'Monthly Budget' : 'Budget per cycle'}</span>
               <strong>
-                {superblockStats?.budget !== null && superblockStats?.budget !== undefined
-                  ? `${metricFormat(superblockStats.budget, formatCompactNumber)} SYS` : 'Unavailable'}
+                {candidateBudget !== null
+                  ? `${formatCompactNumber(context.budget)} SYS`
+                  : superblockStats?.budget != null
+                    ? `${metricFormat(superblockStats.budget, formatCompactNumber)} SYS` : 'Unavailable'}
               </strong>
-              <small>Current Monthly Ceiling</small>
+              <small>{overBudgetMap === null || candidateBudget === null
+                ? 'Budget projection unavailable'
+                : `Projected ceiling ${formatNumber(Number(candidateBudget) / 1e8, { maximumFractionDigits: 8 })} SYS`}</small>
             </div>
             <div className="governance-summary__item">
               <span>Requested Budget</span>
@@ -653,7 +656,7 @@ export default function Governance() {
                 proposals={visibleProposals}
                 summaryMap={summaryMap}
                 ownedCount={ownedCount}
-                enabledCount={enabledCount}
+                fundingFresh={fundingFresh}
                 onJumpToProposal={jumpToProposal}
                 isVaultLocked={isVaultLockedForHero}
               />
@@ -698,7 +701,7 @@ export default function Governance() {
                   </button>
                   <button
                     type="button"
-                    disabled={!(enabledCount > 0)}
+                    disabled={!supportAvailable}
                     className={
                       filter === 'passing'
                         ? 'filter-switcher__button is-active'
@@ -712,7 +715,7 @@ export default function Governance() {
                   </button>
                   <button
                     type="button"
-                    disabled={!(enabledCount > 0)}
+                    disabled={!supportAvailable}
                     className={
                       filter === 'watch'
                         ? 'filter-switcher__button is-active'
@@ -735,7 +738,7 @@ export default function Governance() {
                   <span>Proposal</span>
                   <span>Budget</span>
                   <span>Duration</span>
-                  <span>Support</span>
+                  <span>Net yes</span>
                   <span>Yes/No</span>
                   <span>Actions</span>
                 </div>
@@ -764,16 +767,17 @@ export default function Governance() {
                     const rowMetaChips = [];
                     if (closing) rowMetaChips.push(closing);
                     const overBudget = hashKey
-                      ? overBudgetMap.get(hashKey)
+                      ? overBudgetMap?.get(hashKey)
                       : null;
                     if (overBudget) rowMetaChips.push(overBudget);
-                    const margin = marginChip({ proposal, enabledCount });
+                    const margin = marginChip({ proposal, context });
                     if (margin) rowMetaChips.push(margin);
                     return (
                       <ProposalRow
                         key={proposal.Key}
                         proposal={proposal}
-                        enabledCount={enabledCount}
+                        fundingFresh={fundingFresh}
+                        threshold={threshold}
                         isAuthenticated={isAuthenticated}
                         onVote={openVoteModal}
                         cohort={cohort}

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { fetchGovernanceFeed, fetchNetworkStats } from '../lib/api';
 import { isSupportedGovernanceProposal } from '../lib/governanceEligibility';
+import { currentFundingContext } from '../lib/governanceMeta';
 import { normalizeNetworkStats } from '../lib/networkStats';
 import { useBackgroundPoll } from './useBackgroundPoll';
 
@@ -42,6 +43,9 @@ export default function useGovernanceData() {
     loadedAt: null,
     loading: true,
     proposals: [],
+    candidateProposals: [],
+    fundingContext: null,
+    feedUpdatedAt: null,
     proposalsLoaded: false,
     stats: null,
     groups: {},
@@ -68,11 +72,17 @@ export default function useGovernanceData() {
       ]);
       if (!mountedRef.current) return;
       if (latestRequestIdRef.current !== requestId) return;
-      const feedSucceeded = response[1].status === 'fulfilled' && Array.isArray(response[1].value);
+      // Older backends return just the array. Their row funding flags
+      // are still usable but cannot support a budget projection.
+      const feed = response[1].status === 'fulfilled' ? response[1].value : null;
+      const legacy = Array.isArray(feed);
+      const rows = legacy ? feed : feed?.proposals;
+      const feedSucceeded = Array.isArray(rows);
       const normalized = response[0].status === 'fulfilled'
         ? normalizeNetworkStats(response[0].value) : null;
-      const rawProposals = feedSucceeded ? response[1].value : [];
+      const rawProposals = feedSucceeded ? rows : [];
       const nowMs = Date.now();
+      const fundingContext = feedSucceeded ? currentFundingContext(feed?.fundingContext, nowMs) : null;
       const proposals = rawProposals
         .filter(function keepProposal(proposal) {
           return isSupportedGovernanceProposal(proposal, nowMs);
@@ -90,6 +100,11 @@ export default function useGovernanceData() {
         loadedAt: normalized?.stats ? normalized.loadedAt : previous.loadedAt,
         loading: false,
         proposals: feedSucceeded ? proposals : previous.proposals,
+        // Core can still consider proposals in the grace window that
+        // are absent from the active proposal table.
+        candidateProposals: rawProposals,
+        fundingContext,
+        feedUpdatedAt: feedSucceeded && (legacy || fundingContext) ? nowMs : null,
         proposalsLoaded: feedSucceeded || previous.proposalsLoaded,
         stats: normalized?.stats || previous.stats,
         groups: normalized?.stats ? normalized.groups : Object.fromEntries(
@@ -102,6 +117,9 @@ export default function useGovernanceData() {
       if (latestRequestIdRef.current !== requestId) return;
       setState((previous) => !mountedRef.current || latestRequestIdRef.current !== requestId ? previous : ({
           ...previous,
+          candidateProposals: [],
+          fundingContext: null,
+          feedUpdatedAt: null,
           error: 'Unable to load governance data right now.',
           loading: false,
         }));

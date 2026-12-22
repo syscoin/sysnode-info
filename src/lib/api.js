@@ -43,6 +43,6 @@ export async function fetchNodeHistory() {
 }
 
 export async function fetchGovernanceFeed() {
-  const response = await client.post('/govlist', []);
+  const response = await client.post('/govlist', { includeFundingContext: true });
   return response.data;
 }
