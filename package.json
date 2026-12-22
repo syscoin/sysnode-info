@@ -72,6 +72,13 @@
     "follow-redirects": "1.16.3",
     "@walletconnect/jsonrpc-ws-connection": {
       "ws": "7.5.14"
+    },
+    "@walletconnect/core": {
+      "es-toolkit": "1.53.1"
+    },
+    "react-scripts": {
+      "domutils": "4.1.2",
+      "css-select@4": "7.0.0"
     }
   }
 }
