@@ -87,7 +87,8 @@ export default function GovernanceOpsHero({
   proposals,
   summaryMap,
   ownedCount,
-  enabledCount,
+  fundingFresh,
+  threshold,
   onJumpToProposal,
   isVaultLocked = false,
 }) {
@@ -97,9 +98,10 @@ export default function GovernanceOpsHero({
         proposals,
         summaryMap,
         ownedCount,
-        enabledCount,
+        fundingFresh,
+        threshold,
       }),
-    [proposals, summaryMap, ownedCount, enabledCount]
+    [proposals, summaryMap, ownedCount, fundingFresh, threshold]
   );
 
   const isVaultEmpty = ownedCount === 0;

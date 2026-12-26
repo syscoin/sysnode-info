@@ -1,50 +1,59 @@
-import { parseUtcDateValue } from './formatters';
+import { getProposalDurationMonths, parseUtcDateValue } from './formatters';
+import { SUPERBLOCK_FUDGE_SEC } from './governanceWindow';
+import { getNetworkParams } from './networkParams';
+import { sysToSatsString } from './proposalForm';
 
-// governanceMeta — pure helpers that derive per-proposal metadata
-// chips shown on the Governance feed.
-//
-// Why these three chips, and why this module:
-//
-//   1. "Selection soon" — show when next-superblock payout-trigger
-//      selection may begin, so users can review proposals before
-//      that process starts. This estimate is not a vote expiry.
-//
-//   2. "Over budget" — the ~72k SYS (roughly) per-superblock budget
-//      ceiling is a hard gate: if the sum of currently-passing
-//      proposals exceeds the ceiling, the lowest-support passing
-//      proposals get pruned from the final payee list. Users voting
-//      late need to know whether this proposal is safely funded or
-//      is the one teetering on the prune line.
-//
-//   3. "Close vote" — proposals that sit within a narrow band of
-//      the 10% approval threshold are meaningfully decidable by a
-//      single voter's action. Flagging them invites engagement
-//      from users whose votes actually move the needle, which is
-//      the opposite of the noise-floor chip ("wouldn't matter if
-//      you voted or not").
-//
-// All helpers are pure: tests can drive them without touching
-// hooks, fetch, or the DOM, and render-time computation stays
-// trivial (Math + clock reads, no iteration over feeds).
-//
-// Units: epoch timestamps are SECONDS (matching what Core emits
-// via governance RPCs). Relative-time outputs are in seconds
-// unless otherwise noted. `nowMs` arguments are explicit milliseconds
-// so injectable clocks in tests remain unambiguous.
+// Core weights the ready roster and applies a minimum quorum. An enabled
+// node count cannot tell us whether this proposal met the funding threshold.
+export function fundingStatus(proposal, fresh = true, threshold = null) {
+  if (!fresh || typeof proposal?.fCachedFunding !== 'boolean') return null;
+  // Votes can propagate before Core refreshes its cache, even at a stable
+  // tip. Neither side of that disagreement is a current funding decision.
+  if (threshold !== null) {
+    const votes = proposal.AbsoluteYesCount;
+    if (!Number.isSafeInteger(votes) || proposal.fCachedFunding !== (votes >= threshold)) return null;
+  }
+  return proposal.fCachedFunding;
+}
 
-// The Syscoin governance threshold: a proposal "passes" when
-// AbsoluteYesCount / enabledMNs > 10%. Matches the same constant
-// used in ProposalRow for the Passing / Not-enough chip.
-export const PASSING_SUPPORT_PERCENT = 10;
+export function requiredVotes(context) {
+  if (!context) return null;
+  const { fundingThreshold, minQuorum } = context;
+  if (!Number.isSafeInteger(fundingThreshold) || fundingThreshold < 0 ||
+      !Number.isSafeInteger(minQuorum) || minQuorum < 1) return null;
+  return Math.max(fundingThreshold, minQuorum);
+}
 
-// A proposal within ±MARGIN_WARNING_PERCENT of the pass line is
-// flagged as a close vote. We chose 1.5 deliberately: too wide and
-// every proposal on the feed lights up; too narrow and we miss
-// genuinely-contestable rows where rounding on the backend or a
-// handful of late voters would flip the outcome. 1.5% = roughly
-// ceil(0.015 * enabledCount) votes — a plausible weekend swing
-// for the current ~2k–3k enabled masternode cohort.
-export const MARGIN_WARNING_PERCENT = 1.5;
+const CORE_CHAIN = { mainnet: 'main', testnet: 'test', regtest: 'regtest' };
+export const FUNDING_MAX_AGE_MS = 120_000;
+
+export function currentFundingContext(context, nowMs) {
+  if (!context || !Number.isFinite(nowMs) ||
+      CORE_CHAIN[getNetworkParams().id] !== context.chain ||
+      typeof context.bestBlockHash !== 'string' || !/^[a-f0-9]{64}$/i.test(context.bestBlockHash) ||
+      !Number.isSafeInteger(context.observedAt)) return null;
+  const age = nowMs - context.observedAt * 1000;
+  if (age < -30_000 || age > FUNDING_MAX_AGE_MS) return null;
+  return context;
+}
+
+export function formatProposalDuration(start, end) {
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end <= start) return 'Unavailable';
+  if (getNetworkParams().id === 'mainnet') {
+    const months = getProposalDurationMonths(start, end);
+    return months + (months === 1 ? ' month' : ' months');
+  }
+  // The feed carries a padded time window. Only the submission record
+  // knows how many payments the author requested.
+  let remaining = end - start;
+  const parts = [];
+  for (const [unit, seconds] of [['d', 86400], ['h', 3600], ['m', 60], ['s', 1]]) {
+    const count = Math.floor(remaining / seconds);
+    if (count) parts.push(String(count) + unit);
+    remaining %= seconds;
+  }
+  return parts.join(' ');
+}
 
 // Preserve the existing tier names/API. They now describe approaching
 // payout selection, not a deadline after which proposal votes are invalid.
@@ -98,111 +107,91 @@ export function closingChip({ votingDeadline, nowMs } = {}) {
   };
 }
 
-// overBudgetChip — warns the user that this proposal is part of a
-// set whose collective monthly payouts exceed the superblock
-// budget ceiling. When that happens Core prunes the lowest-ranked
-// passing proposals until the remaining set fits; rows near the
-// pruning cutline should read as "vote pressure matters".
-//
-// Algorithm:
-//   1. Consider only currently-passing proposals (support > 10%).
-//   2. Sort them by AbsoluteYesCount descending — Core ranks
-//      identically when building the final payee list.
-//   3. Walk the sorted list, summing payment_amount. The first
-//      proposal whose cumulative sum exceeds the budget marks the
-//      cutline: that row (and every row ranked below it) gets the
-//      over-budget chip.
-//
-// Returns a Map keyed by lowercase proposal hash → chip descriptor.
-// Callers build the map once per render and look rows up by hash.
-// A Map (rather than per-row recompute) keeps the row render
-// uncoupled from the feed-wide sort.
-export function computeOverBudgetMap({
-  proposals,
-  enabledCount,
-  budget,
-}) {
-  const out = new Map();
-  if (!Array.isArray(proposals) || proposals.length === 0) return out;
-  const ceiling = Number(budget);
-  if (!(Number.isFinite(ceiling) && ceiling > 0)) return out;
-  const enabled = Number(enabledCount);
-  if (!(Number.isFinite(enabled) && enabled > 0)) return out;
+export function candidateLimit(budget) {
+  const sats = amountInSats(budget);
+  if (sats === null) return null;
+  const ceiling = (sats * 110n) / 100n;
+  const cap = 5_000_000n * 100_000_000n;
+  return ceiling < cap ? ceiling : cap;
+}
 
-  // Snapshot of the passing cohort with whatever rank-relevant
-  // fields we have. We compute support once here, since the same
-  // derivation runs in ProposalRow already — no data divergence
-  // risk as long as PASSING_SUPPORT_PERCENT and the denominator
-  // stay in sync.
-  const passing = [];
-  for (const p of proposals) {
-    if (!p || typeof p.Key !== 'string') continue;
-    const support =
-      (Number(p.AbsoluteYesCount || 0) / enabled) * 100;
-    if (support <= PASSING_SUPPORT_PERCENT) continue;
-    passing.push({
-      key: p.Key.toLowerCase(),
-      amount: Number(p.payment_amount || 0),
-      yes: Number(p.AbsoluteYesCount || 0),
-    });
+function amountInSats(value) {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    // Tiny decimal RPC amounts can render in exponential notation in JS.
+    const decimal = value.toFixed(8);
+    if (Number(decimal) !== value) return null;
+    value = decimal;
   }
-  passing.sort((a, b) => b.yes - a.yes);
+  if (typeof value !== 'string' || value.length > 20 || value.trim() !== value) return null;
+  const units = sysToSatsString(value);
+  return units === null || units === '0' ? null : BigInt(units);
+}
 
-  let running = 0;
-  for (const row of passing) {
-    // Coerce non-finite amounts (NaN / Infinity — e.g. a malformed
-    // payment_amount string from the feed) to 0 before adding.
-    // Without this, a single NaN contaminates `running` and every
-    // subsequent `running > ceiling` comparison returns false,
-    // silently dropping chips on rows that genuinely are past the
-    // cutline. Clamping at 0 preserves cutline detection for the
-    // rest of the list and biases toward NOT warning (vs. warning
-    // spuriously on an unknowable amount).
-    const amount = Number.isFinite(row.amount) ? Math.max(0, row.amount) : 0;
-    running += amount;
-    if (running > ceiling) {
-      out.set(row.key, {
+// null means that the feed cannot support a projection. An empty map means
+// there were no over-budget candidates. Neither outcome promises a payout.
+export function computeOverBudgetMap({ proposals, context } = {}) {
+  const threshold = requiredVotes(context);
+  const limit = candidateLimit(context?.budget);
+  if (!Array.isArray(proposals) || threshold === null || limit === null) return null;
+  const { height, nextSuperblock, observedAt } = context;
+  if (!Number.isSafeInteger(height) || height < 0 ||
+      !Number.isSafeInteger(nextSuperblock) || nextSuperblock <= height ||
+      !Number.isSafeInteger(observedAt)) return null;
+  // Core projects 150 seconds per remaining block even when observed spacing differs.
+  const payout = observedAt + (nextSuperblock - height) * 150;
+  if (!Number.isSafeInteger(payout)) return null;
+
+  const candidates = [];
+  const seen = new Set();
+  for (const p of proposals) {
+    if (p?.ObectType !== 1) continue;
+    const { start_epoch: start, end_epoch: end, AbsoluteYesCount: yes } = p;
+    if (!Number.isSafeInteger(yes)) return null;
+    if (yes < threshold && p.fCachedFunding !== true) continue;
+    if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(end) || end <= start) return null;
+    if (payout < start - SUPERBLOCK_FUDGE_SEC || payout > end + SUPERBLOCK_FUDGE_SEC) continue;
+    // Only Core-validated proposals establish a usable destination.
+    if (fundingStatus(p, true, threshold) !== true || p.fBlockchainValidity !== true ||
+        p.fCachedValid !== true || p.fCachedDelete !== false ||
+        typeof p.payment_address !== 'string' || !p.payment_address.trim() ||
+        typeof p.Key !== 'string' || !/^[a-f0-9]{64}$/i.test(p.Key)) return null;
+    const key = p.Key.toLowerCase();
+    const amount = amountInSats(p.payment_amount);
+    if (amount === null || seen.has(key)) return null;
+    seen.add(key);
+    candidates.push({ key, yes, amount });
+  }
+
+  // The gobject_list map key is GetHash(). Its Hash field is GetDataHash().
+  candidates.sort((a, b) => b.yes - a.yes || (a.key > b.key ? -1 : 1));
+  const out = new Map();
+  let remaining = limit;
+  for (const { key, amount } of candidates) {
+    if (amount > remaining) {
+      out.set(key, {
         kind: 'over-budget',
         label: 'Over budget',
-        detail:
-          'Currently passing proposals exceed the superblock budget. Low-support rows like this one may be pruned at payout time.',
+        detail: 'This request exceeds the remaining projected budget. Smaller requests can still fit.',
       });
+    } else {
+      remaining -= amount;
     }
   }
   return out;
 }
 
-// marginChip — flag proposals whose support sits within a narrow
-// band of the 10% pass line. Returns null outside the band, or
-// when enabledCount is unknown (no stable denominator).
-//
-// Tone is split by direction:
-//   * above the line → "margin-thin": currently passing, at risk
-//     of dropping out with a few no votes / a few dropped MNs.
-//   * below the line → "margin-near": currently failing, a handful
-//     of late yes votes would push it over.
-//
-// Both carry the same semantic weight; the class split is purely
-// so the UI can use color to hint direction of pressure.
-export function marginChip({ proposal, enabledCount } = {}) {
-  if (!proposal) return null;
-  const enabled = Number(enabledCount);
-  if (!(Number.isFinite(enabled) && enabled > 0)) return null;
-  const support =
-    (Number(proposal.AbsoluteYesCount || 0) / enabled) * 100;
-  const delta = support - PASSING_SUPPORT_PERCENT;
-  if (Math.abs(delta) > MARGIN_WARNING_PERCENT) return null;
-  // Strict > 0 so that support = exactly 10% reads as "close to
-  // passing", not "slim margin". ProposalRow's pass logic is
-  // `support > 10`, so a row at exactly 10% is *not* passing and
-  // the chip copy must match that reality — otherwise a user sees
-  // "not enough votes" paired with "just above the pass threshold".
-  const above = delta > 0;
+export function marginChip({ proposal, context } = {}) {
+  const threshold = requiredVotes(context);
+  const passing = fundingStatus(proposal, true, threshold);
+  if (passing === null || threshold === null) return null;
+  const votes = proposal.AbsoluteYesCount;
+  const distance = Math.abs(votes - threshold);
+  // Keep the historical proximity band of roughly 1.5% of the voting
+  // roster, measured against the effective threshold in whole votes.
+  if (distance > Math.max(1, Math.floor(threshold * 0.15))) return null;
   return {
-    kind: above ? 'margin-thin' : 'margin-near',
-    label: above ? 'Slim margin' : 'Close to passing',
-    detail: above
-      ? 'Support is just above the 10% pass threshold — a handful of No votes could flip this row.'
-      : 'Support is just below the 10% pass threshold — a handful of Yes votes could push this row over.',
+    kind: passing ? 'margin-thin' : 'margin-near',
+    label: passing ? 'Slim margin' : 'Close to passing',
+    detail: votes + ' net yes votes. Core requires at least ' + threshold + ' for funding consideration.',
   };
 }

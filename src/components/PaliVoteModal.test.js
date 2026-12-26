@@ -23,6 +23,16 @@ function setup(overrides = {}, configure) {
   const view = render(<MemoryRouter><PaliVoteModal {...props} /></MemoryRouter>);
   return { ...view, props, service, votesService, fixture };
 }
+
+test('uses the current governance scheme on the last block before activation', async () => {
+  const { service, fixture, votesService } = setup({}, (sentry) => {
+    const { capabilities } = votingFixture();
+    sentry.capabilities.mockResolvedValue({ ...capabilities, chain: { ...capabilities.chain, era: 'pq-v4' } });
+  });
+  await approve();
+  await waitFor(() => expect(votesService.submitVote).toHaveBeenCalledTimes(1));
+  expect(service.signVote).toHaveBeenCalledWith(fixture.request);
+});
 async function approve() {
   const button = await screen.findByRole('button', { name: 'Review 1 yes vote in Pali' });
   await waitFor(() => expect(button).toBeEnabled()); fireEvent.click(button);
@@ -78,10 +88,18 @@ test.each(['account', 'provider', 'unmount'])('%s change prevents stale Pali sig
   await act(async () => { finish(fixture.response); });
   expect(votesService.submitVote).not.toHaveBeenCalled();
 });
-test('PQ capabilities remain gated with no legacy fallback', async () => {
-  const { service } = setup({}, (s) => s.capabilities.mockResolvedValue({ version: 1, network: 'testnet', chain: { genesisHash: 'c'.repeat(64), era: 'pq-v4' } }));
-  await screen.findByText(/Pali voting is not enabled for the PQ protocol/);
-  expect(service.connectWallet).not.toHaveBeenCalled();
+test('PQ votes require PQ-capable Pali before requesting a signature', async () => {
+  const { service } = setup({}, (s) => {
+    const { capabilities, context } = votingFixture();
+    const chain = { ...context.chain, era: 'pq-v4' };
+    s.capabilities.mockResolvedValue({ ...capabilities, chain });
+    s.votingContext.mockResolvedValue({ ...context, chain, signingBlock: { hash: 'b'.repeat(64), height: 1442 },
+      nodes: context.nodes.map((node) => ({ ...node, votingKeyId: 'e'.repeat(64), votingKeyVersion: 1,
+        votingKeyActivatedHeight: 1440, ownerEnrolledHeight: 1440, ownerCommitment: 'ce'.repeat(32) })) });
+  });
+  await approve();
+  await screen.findByText(/Update Pali to a version that supports Sentry voting/);
+  expect(service.signVote).not.toHaveBeenCalled();
 });
 test('empty watch lists direct the user to public import', async () => {
   setup({}, (s) => s.nodes.mockResolvedValue([]));

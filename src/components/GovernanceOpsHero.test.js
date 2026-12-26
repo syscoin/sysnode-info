@@ -5,7 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import GovernanceOpsHero from './GovernanceOpsHero';
 
 function mkProposal({ key, yes = 0 }) {
-  return { Key: key, AbsoluteYesCount: yes };
+  return { Key: key, AbsoluteYesCount: yes, fCachedFunding: yes >= 100 };
 }
 
 function baseRow(o) {
@@ -49,7 +49,7 @@ describe('GovernanceOpsHero', () => {
       proposals: [p1, p2],
       summaryMap: new Map(),
       ownedCount: 0,
-      enabledCount: 1000,
+      fundingFresh: true,
     });
     expect(screen.getByTestId('gov-ops-hero-empty')).toBeInTheDocument();
     const link = screen.getByTestId('gov-ops-hero-account-link');
@@ -61,7 +61,7 @@ describe('GovernanceOpsHero', () => {
       proposals: [p1, p2],
       summaryMap: new Map(),
       ownedCount: null,
-      enabledCount: 1000,
+      fundingFresh: true,
     });
     expect(screen.getByTestId('gov-ops-hero-loading')).toBeInTheDocument();
   });
@@ -88,7 +88,7 @@ describe('GovernanceOpsHero', () => {
       proposals: [p1, p2, p3],
       summaryMap: map,
       ownedCount: 2,
-      enabledCount: 1000,
+      fundingFresh: true,
       onJumpToProposal,
     });
     // Primary headline reflects the needs-vote count.
@@ -127,7 +127,7 @@ describe('GovernanceOpsHero', () => {
       proposals: [p1, p2, p3],
       summaryMap: map,
       ownedCount: 2,
-      enabledCount: 1000,
+      fundingFresh: true,
     });
     const progress = screen.getByTestId('gov-ops-hero-progress');
     // 1 voted / 3 applicable = 33%
@@ -156,7 +156,7 @@ describe('GovernanceOpsHero', () => {
       proposals: [p1, p2],
       summaryMap: map,
       ownedCount: 2,
-      enabledCount: 1000,
+      fundingFresh: true,
     });
     expect(screen.queryByTestId('gov-ops-hero-jump')).not.toBeInTheDocument();
     expect(screen.getByTestId('gov-ops-hero-done')).toBeInTheDocument();
@@ -172,7 +172,7 @@ describe('GovernanceOpsHero', () => {
       proposals: [],
       summaryMap: new Map(),
       ownedCount: 2,
-      enabledCount: 1000,
+      fundingFresh: true,
     });
     expect(screen.queryByTestId('gov-ops-hero-jump')).not.toBeInTheDocument();
   });

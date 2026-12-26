@@ -69,7 +69,14 @@ export function normalizeNetworkStats(payload, now = Date.now()) {
     ? payload.stats_meta?.groups || {} : null;
   const chain = raw.blockchain_stats;
   const node = raw.mn_stats;
-  const governance = raw.superblock_stats;
+  const original = raw.superblock_stats;
+  // Prefer the API's network-independent instant for both the label and
+  // countdown. Older snapshots may only have the UTC display string.
+  const governance = original && {
+    ...original,
+    superblock_date: forecastDate(original.superblock_next_epoch_sec, original.superblock_date),
+    voting_deadline: forecastDate(original.voting_deadline_epoch_sec, original.voting_deadline),
+  };
   const market = raw.price_stats;
   const valid = {
     chain: !!chain && positive(chain.connections) && positive(chain.version),
@@ -156,6 +163,11 @@ export function metricText(value) {
 export function metricFormat(value, formatter, ...args) {
   const number = metricNumber(value);
   return number === null ? 'Unavailable' : formatter(number, ...args);
+}
+
+function forecastDate(seconds, fallback) {
+  if (!Number.isSafeInteger(seconds) || seconds <= 0 || seconds > 8640000000000) return fallback;
+  return new Date(seconds * 1000).toISOString();
 }
 
 export function metricDate(value, formatter) {

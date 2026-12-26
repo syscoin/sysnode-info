@@ -201,6 +201,7 @@ export default function Home() {
               <div className="panel__header">
                 <div>
                   <p className="eyebrow">Sentry Node Snapshot</p>
+                  <p>Estimated annual ROI uses today’s subsidy and node count, before fees or operator shares.</p>
                 </div>
               </div>
 

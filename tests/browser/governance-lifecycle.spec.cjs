@@ -25,7 +25,16 @@ for (const viewport of [{ width: 320, height: 360 }, { width: 400, height: 620 }
     };
     const malformed = { ...valid, Key: 'b'.repeat(64), Hash: 'c'.repeat(64), title: 'Malformed millisecond proposal', end_epoch: 1743371426000 };
     await page.route('**/auth/me', route => route.fulfill({ status: 401, json: { error: 'unauthorized' } }));
-    await page.route('**/mnstats', route => route.fulfill({ json: { stats: { mn_stats: { enabled: 10 }, superblock_stats: { budget: 100000, voting_deadline: dashboardDate(now + 3 * 86400), superblock_date: dashboardDate(now + 6 * 86400) } } } }));
+    const next = now + 6 * 86400;
+    await page.route('**/mnstats', route => route.fulfill({ json: { stats: {
+      mn_stats: { enabled: 10 },
+      superblock_stats: {
+        budget: 100000,
+        voting_deadline: dashboardDate(now + 3 * 86400),
+        superblock_date: dashboardDate(next),
+        superblock_next_epoch_sec: next,
+      },
+    } } }));
     await page.route('**/govlist', route => route.fulfill({ json: [malformed, valid] }));
     await page.goto('/governance');
     const title = page.getByText('Estimated Selection Start', { exact: true });

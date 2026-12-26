@@ -26,11 +26,6 @@
 //     aggregate them into a single denominator so the hero stays a
 //     two-bucket read (done vs. to-do).
 //
-//   * Passing uses the same >10% threshold as the per-row status
-//     chip. If the threshold changes it should change in one place;
-//     for now we keep the 10 literal close to the consumer so the
-//     hero stays independent.
-//
 //   * `nextUnvotedKey` walks the provided proposals in caller order.
 //     The caller is expected to pass them in display order (i.e.
 //     already sorted + filtered the same way the table renders).
@@ -38,18 +33,7 @@
 //     literal next row the user can see.
 
 import { cohortChip } from './governanceCohort';
-
-// Absolute-yes threshold (percent of enabled MNs) for "passing" —
-// mirrors the per-row badge logic so the hero count agrees with
-// what the table visualises.
-const PASSING_SUPPORT_PERCENT = 10;
-
-function supportPercent(proposal, enabledCount) {
-  if (!Number.isFinite(enabledCount) || enabledCount <= 0) return 0;
-  const absYes = Number(proposal && proposal.AbsoluteYesCount);
-  if (!Number.isFinite(absYes)) return 0;
-  return (absYes / enabledCount) * 100;
-}
+import { fundingStatus } from './governanceMeta';
 
 function hashKeyOf(proposal) {
   if (!proposal || typeof proposal.Key !== 'string') return '';
@@ -78,12 +62,7 @@ export function classifyProposal(proposal, summaryMap, ownedCount) {
 
 // Assemble the hero-level counts from the feed + summary + owned.
 //
-// `enabledCount` drives the "passing" calculation; when it's
-// missing (network-stats fetch failed or in-flight) we still
-// compute everything except the passing/watch split, which become
-// null. Callers can render "—" for those two chips rather than
-// miscount a proposal as "not passing" just because we don't know
-// the denominator yet.
+// A partial or stale set of Core flags cannot determine the split.
 //
 // `proposals` is expected to be the already-filtered list the page
 // renders — i.e. honour the current search/filter. Scope of the
@@ -93,7 +72,8 @@ export function computeOpsStats({
   proposals,
   summaryMap,
   ownedCount,
-  enabledCount,
+  fundingFresh = true,
+  threshold = null,
 }) {
   const list = Array.isArray(proposals) ? proposals : [];
   const total = list.length;
@@ -104,21 +84,13 @@ export function computeOpsStats({
   let watching = null;
   let nextUnvotedKey = null;
 
-  const enabledIsKnown = Number.isFinite(enabledCount) && enabledCount > 0;
-  if (enabledIsKnown) {
-    passing = 0;
-    watching = 0;
+  const decisions = list.map((proposal) => fundingStatus(proposal, fundingFresh, threshold));
+  if (fundingFresh && !decisions.includes(null)) {
+    passing = decisions.filter(Boolean).length;
+    watching = total - passing;
   }
 
   for (const proposal of list) {
-    if (enabledIsKnown) {
-      if (supportPercent(proposal, enabledCount) > PASSING_SUPPORT_PERCENT) {
-        passing += 1;
-      } else {
-        watching += 1;
-      }
-    }
-
     const bucket = classifyProposal(proposal, summaryMap, ownedCount);
     if (bucket === 'not-applicable') continue;
     applicable += 1;
@@ -156,7 +128,5 @@ export function computeOpsStats({
 }
 
 export const __private__ = {
-  PASSING_SUPPORT_PERCENT,
-  supportPercent,
   hashKeyOf,
 };

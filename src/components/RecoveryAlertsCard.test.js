@@ -367,7 +367,7 @@ test('no wallet and load failure show retryable honest states', async () => {
     /could not reach Sysnode/
   );
   expect(
-    screen.getByText(/Open this page in a browser with Pali/)
+    screen.getByText(/Open this page in a browser with a compatible smart-account wallet/)
   ).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Refresh status' })).toBeEnabled();
 });
@@ -492,14 +492,9 @@ test('only nonurgent terminal history collapses, while pending deadlines and unk
   expect(past).not.toBeVisible();
   await click(screen.getByText('Past recovery activity (1)'));
   expect(past).toBeVisible();
-  await click(screen.getByText('How to review in Pali'));
-  expect(screen.getByText('Disable guardian recovery')).toBeVisible();
-  expect(
-    screen.getByRole('link', { name: 'Read the recovery guide' })
-  ).toHaveAttribute(
-    'href',
-    'https://docs.paliwallet.com/docs/users/recovery-and-backups'
-  );
+  await click(screen.getByText('How to review this smart account'));
+  expect(screen.getByText(/To stop an unexpected recovery/)).toBeVisible();
+  expect(screen.queryByText(/How to review in Pali/)).toBeNull();
 });
 
 test('executed recovery stays visible and never offers pending-recovery cancellation instructions', async () => {
@@ -529,9 +524,9 @@ test('executed recovery stays visible and never offers pending-recovery cancella
   expect(
     screen.getByText('Recovery canceled or invalidated')
   ).not.toBeVisible();
-  await click(screen.getByText('How to review in Pali'));
+  await click(screen.getByText('How to review this smart account'));
   expect(
-    screen.queryByText('Disable guardian recovery')
+    screen.queryByText(/To stop an unexpected recovery/)
   ).not.toBeInTheDocument();
   expect(screen.getByText(/Disabling emails cannot undo it/)).toBeVisible();
 });

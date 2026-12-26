@@ -90,3 +90,14 @@ test('Home keeps market data and navigation without an empty exchange promotion'
   expect(document.querySelector('.market-exchanges')).toBeNull();
   expect(document.querySelector('.panel--market')).toBeInTheDocument();
 });
+
+test.each([Home, Network])('reports current annualized rewards and identifies the estimate on %p', async Page => {
+  const payload = validNetworkStats();
+  Object.assign(payload.stats.mn_stats, { enabled: '2,110', roi: '4.52%', roi_one: '6.10%', roi_two: '9.04%' });
+  fetchNetworkStats.mockResolvedValue(payload);
+  render(<MemoryRouter><Page /></MemoryRouter>);
+  await screen.findByText(/subsidy and (enabled )?node count/);
+  for (const roi of ['4.52%', '6.10%', '9.04%']) {
+    expect(screen.getAllByText(roi).length).toBeGreaterThan(0);
+  }
+});

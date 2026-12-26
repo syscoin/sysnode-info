@@ -304,7 +304,11 @@ export default function Network() {
           <div className="site-wrap">
             <div className="section-heading">
               <p className="eyebrow">Reward Payouts</p>
-              <h2>Get paid to secure the Syscoin Network</h2>
+              <h2>Estimated Sentry rewards</h2>
+              <p>
+                Annualized at the current block subsidy and enabled node count, assuming 210,240 blocks a year.
+                These gross estimates exclude transaction fees and future subsidy reductions. Your operator may take a share.
+              </p>
             </div>
 
             <div className="tier-grid">

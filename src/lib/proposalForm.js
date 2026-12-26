@@ -184,7 +184,7 @@ export function validatePayment(form, { nowSec: _nowSec } = {}) {
   }
   const count = Number(form.paymentCount);
   if (!Number.isInteger(count) || count < 1 || count > MAX_PAYMENT_COUNT) {
-    errors.paymentCount = `Duration must be between 1 and ${MAX_PAYMENT_COUNT} months.`;
+    errors.paymentCount = `Enter between 1 and ${MAX_PAYMENT_COUNT} payments.`;
   }
   return errors;
 }

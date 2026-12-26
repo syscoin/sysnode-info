@@ -4,6 +4,7 @@ import { Link, useHistory, useParams } from 'react-router-dom';
 import PageMeta from '../components/PageMeta';
 import PayWithPaliPanel from '../components/PayWithPaliPanel';
 import { useAuth } from '../context/AuthContext';
+import { getNetworkParams } from '../lib/networkParams';
 import { COLLATERAL_FEE_SATS } from '../lib/proposalForm';
 import { proposalService, HEX64_RE } from '../lib/proposalService';
 
@@ -815,7 +816,7 @@ export default function ProposalStatus() {
                 <dd>
                   <code>{submission.paymentAddress}</code>
                 </dd>
-                <dt>Amount per month</dt>
+                <dt>{getNetworkParams().id === 'mainnet' ? 'Amount per month' : 'Amount per payment'}</dt>
                 <dd>{fmtSats(submission.paymentAmountSats)} SYS</dd>
                 <dt>Number of payments</dt>
                 <dd>{submission.paymentCount}</dd>

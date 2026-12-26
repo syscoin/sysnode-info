@@ -176,6 +176,21 @@ describe('createApiClient — 401 handling', () => {
     adapter.restore();
   });
 
+  test.each([
+    ['1/disable', 'invalid_credentials', 0],
+    ['1/disable', 'unauthorized', 1],
+    ['1/other', 'invalid_credentials', 1],
+  ])('Guardian %s reports %s without hiding session expiry', async (path, error, calls) => {
+    const onAuthLost = jest.fn();
+    const client = createApiClient({ onAuthLost });
+    const adapter = new MockAdapter(client);
+    const url = `/api/recovery/guardian/${path}`;
+    adapter.onPost(url).reply(401, { error });
+    await expect(client.post(url, {})).rejects.toMatchObject({ code: error });
+    expect(onAuthLost).toHaveBeenCalledTimes(calls);
+    adapter.restore();
+  });
+
   test('invokes onAuthLost for non-auth 401s', async () => {
     const onAuthLost = jest.fn();
     const client = createApiClient({

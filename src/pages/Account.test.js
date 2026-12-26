@@ -12,6 +12,13 @@ import {
 } from '../lib/crypto/envelope';
 import { deriveMaster, deriveVaultKey } from '../lib/crypto/kdf';
 
+jest.mock('../lib/recoveryAlerts', () => ({
+  ...jest.requireActual('../lib/recoveryAlerts'),
+  recoveryAlertsService: {
+    guardian: async () => ({ enabled: false, chainId: 5757, watches: [] }),
+  },
+}));
+
 jest.mock('../components/PageMeta', () => function MockPageMeta() {
   return null;
 });

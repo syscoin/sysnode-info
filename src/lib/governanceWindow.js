@@ -56,7 +56,7 @@ export const SUPERBLOCK_CYCLE_SEC =
 // Core's fudge tolerance (governanceobject.h GOVERNANCE_FUDGE_WINDOW).
 // A superblock at SB_time is considered payable by Core iff
 //   start_epoch - FUDGE <= SB_time <= end_epoch + FUDGE
-// so the wizard's symmetric anchor padding must be > FUDGE to
+// so the gap between an excluded superblock and the window must exceed FUDGE to
 // guarantee that SB_{N+1} (at anchor + N*cycle) stays strictly
 // outside the eligibility window on every network. On mainnet
 // FUDGE is dwarfed by cycle/2 (~15 days vs 2 hours), but on
@@ -64,13 +64,11 @@ export const SUPERBLOCK_CYCLE_SEC =
 // FUDGE — computeProposalWindow clamps accordingly.
 export const SUPERBLOCK_FUDGE_SEC = 2 * 60 * 60;
 
-// Additional seconds of slack beyond FUDGE that we require between
-// the window boundary and the nearest excluded superblock. Keeps
-// the window strictly outside the eligibility region under
-// worst-case block-time drift at the boundary — 60 s is about
-// 24 testnet blocks or 60 regtest blocks of margin, enough to
-// absorb re-orgs and stale clocks without getting close to FUDGE.
+// Keep the adjacent projected superblock outside Core's inclusive
+// tolerance. A nonpositive margin cannot isolate the requested cycle.
 export const SUPERBLOCK_FUDGE_SAFETY_SEC = 60;
+export const MAX_WINDOW_PADDING_SEC =
+  SUPERBLOCK_CYCLE_SEC - SUPERBLOCK_FUDGE_SEC - SUPERBLOCK_FUDGE_SAFETY_SEC;
 
 // Core's pre-superblock maturity window during which masternodes
 // build the payment-list candidate and lock in their YES-FUNDING
@@ -254,9 +252,7 @@ export function computeProposalWindow({
   const anchor =
     Number.isFinite(nextSb) && nextSb > now ? nextSb : now + SUPERBLOCK_CYCLE_SEC;
   const desiredPadding = Math.floor(SUPERBLOCK_CYCLE_SEC / 2);
-  const maxPadding =
-    SUPERBLOCK_CYCLE_SEC - SUPERBLOCK_FUDGE_SEC - SUPERBLOCK_FUDGE_SAFETY_SEC;
-  if (maxPadding <= 0) {
+  if (MAX_WINDOW_PADDING_SEC <= 0) {
     throw new Error(
       `computeProposalWindow: network superblock cycle (${SUPERBLOCK_CYCLE_SEC}s) ` +
         `is too short to derive a safe proposal window — needs to exceed ` +
@@ -264,7 +260,7 @@ export function computeProposalWindow({
         `(${SUPERBLOCK_FUDGE_SAFETY_SEC}s) so SB_{N+1} can be excluded`
     );
   }
-  const padding = Math.min(desiredPadding, maxPadding);
+  const padding = Math.min(desiredPadding, MAX_WINDOW_PADDING_SEC);
   const startEpoch = anchor - padding;
   const endEpoch = anchor + (n - 1) * SUPERBLOCK_CYCLE_SEC + padding;
   // Return `anchor` (the SB_1 epoch used in the math) alongside

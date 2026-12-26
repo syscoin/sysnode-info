@@ -57,5 +57,5 @@ export const REQUIREMENTS = [
 export const REGISTRY_POINTS = [
   'The authoritative Sentry Node registry lives on Syscoin Core (UTXO), where collateral, ownership, operator details, and seniority are tracked.',
   'Syscoin also provides a read-only NEVM view of that registry so smart contracts and rollups can reference Sentry metadata without a separate indexer.',
-  'A NEVM address can only be associated with one Sentry Node at a time, and the node must have already completed three payout rounds before registration.',
+  'Once Syscoin Core marks your Sentry Node as confirmed, you can link an NEVM address in a service update. Each address can belong to only one node at a time. If your node is banned, restore service first.',
 ];

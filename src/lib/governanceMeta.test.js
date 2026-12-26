@@ -1,8 +1,10 @@
 import {
   CLOSING_SOON_SECONDS,
   CLOSING_URGENT_SECONDS,
-  MARGIN_WARNING_PERCENT,
-  PASSING_SUPPORT_PERCENT,
+  candidateLimit,
+  currentFundingContext,
+  fundingStatus,
+  requiredVotes,
   closingChip,
   computeOverBudgetMap,
   marginChip,
@@ -87,194 +89,105 @@ describe('closingChip', () => {
   });
 });
 
-describe('computeOverBudgetMap', () => {
-  // A 1000-MN network with a 100 SYS superblock budget — keeps
-  // the math trivial and lets the ranking cut be obvious at a glance.
-  const ENABLED = 1000;
-  const BUDGET = 100;
-
-  function p(partial) {
+describe('Core funding decisions', () => {
+  const context = {
+    height: 2395, nextSuperblock: 2400, observedAt: 1700000000,
+    fundingThreshold: 210, minQuorum: 10, budget: 2_000_000,
+    bestBlockHash: 'a'.repeat(64), chain: 'main',
+  };
+  const payout = context.observedAt + 750;
+  function request(key, votes, amount, overrides = {}) {
     return {
-      Key: partial.Key,
-      payment_amount: partial.payment_amount,
-      AbsoluteYesCount: partial.AbsoluteYesCount,
+      Key: key.repeat(64), ObectType: 1, AbsoluteYesCount: votes, payment_amount: amount,
+      start_epoch: payout - 1, end_epoch: payout + 1, payment_address: 'recipient',
+      fCachedValid: true, fBlockchainValidity: true, fCachedDelete: false,
+      fCachedFunding: votes >= 210, ...overrides,
     };
   }
+  const project = (proposals, overrides = {}) =>
+    computeOverBudgetMap({ proposals, context: { ...context, ...overrides } });
 
-  test('returns an empty map when inputs are missing or degenerate', () => {
-    expect(
-      computeOverBudgetMap({
-        proposals: [],
-        enabledCount: ENABLED,
-        budget: BUDGET,
-      }).size
-    ).toBe(0);
-    expect(
-      computeOverBudgetMap({
-        proposals: [p({ Key: 'a'.repeat(64), payment_amount: 50, AbsoluteYesCount: 500 })],
-        enabledCount: 0,
-        budget: BUDGET,
-      }).size
-    ).toBe(0);
-    expect(
-      computeOverBudgetMap({
-        proposals: [p({ Key: 'a'.repeat(64), payment_amount: 50, AbsoluteYesCount: 500 })],
-        enabledCount: ENABLED,
-        budget: 0,
-      }).size
-    ).toBe(0);
+  test.each([[209, false, 'margin-near'], [210, true, 'margin-thin'], [211, true, 'margin-thin']])(
+    'Core reports %i net yes votes against a threshold of 210', (yes, funded, chip) => {
+      const proposal = request('a', yes, '100', { fCachedFunding: funded });
+      expect(fundingStatus(proposal)).toBe(funded);
+      expect(marginChip({ proposal, context })?.kind).toBe(chip);
+    }
+  );
+
+  test('the weighted roster and minimum quorum can differ from ten percent of enabled nodes', () => {
+    const small = { ...context, fundingThreshold: 7 };
+    expect(requiredVotes(small)).toBe(10);
+    expect(marginChip({ proposal: request('c', 9, 90), context: small }).kind).toBe('margin-near');
+    expect(fundingStatus({ AbsoluteYesCount: 999 })).toBeNull();
+    expect(fundingStatus({ fCachedFunding: 'true' })).toBeNull();
+    expect(fundingStatus({ fCachedFunding: true }, false)).toBeNull();
+    expect(marginChip({ proposal: request('a', 300, 90), context })).toBeNull();
+    expect(marginChip({ proposal: request('a', 210, 90, { fCachedFunding: false }), context })).toBeNull();
+    expect(marginChip({ proposal: request('a', 210, 90), context: null })).toBeNull();
   });
 
-  test('ignores failing proposals when deciding who is over budget', () => {
-    // 12% support for the first (passing), 5% for the second (failing).
-    // Budget is 100 SYS but the only passing row requests 50 SYS, so
-    // no one is over budget.
-    const map = computeOverBudgetMap({
-      proposals: [
-        p({ Key: 'a'.repeat(64), payment_amount: 50, AbsoluteYesCount: 120 }),
-        p({ Key: 'b'.repeat(64), payment_amount: 200, AbsoluteYesCount: 50 }),
-      ],
-      enabledCount: ENABLED,
-      budget: BUDGET,
-    });
-    expect(map.size).toBe(0);
+  test('oversize requests never consume the budget of later proposals', () => {
+    const rows = [request('c', 210, '300000'), request('b', 250, '800000'), request('a', 300, '1600000')];
+    const result = project(rows);
+    expect([...result.keys()]).toEqual(['b'.repeat(64)]);
+    expect(result.get('b'.repeat(64))).toMatchObject({ kind: 'over-budget', label: 'Over budget' });
+    expect(rows[0].Key).toBe('c'.repeat(64));
   });
 
-  test('flags the lowest-ranked passing proposal when the cumulative sum exceeds the budget', () => {
-    // Three passing proposals requesting 60 + 60 + 60 = 180 SYS
-    // against a 100 SYS ceiling. Ranked by AbsoluteYesCount descending:
-    // rank 1 (200): running=60 (within budget, no chip)
-    // rank 2 (150): running=120 (first past ceiling → chip)
-    // rank 3 (120): running=180 (still past ceiling → chip)
-    const map = computeOverBudgetMap({
-      proposals: [
-        p({ Key: 'a'.repeat(64), payment_amount: 60, AbsoluteYesCount: 150 }),
-        p({ Key: 'b'.repeat(64), payment_amount: 60, AbsoluteYesCount: 200 }),
-        p({ Key: 'c'.repeat(64), payment_amount: 60, AbsoluteYesCount: 120 }),
-      ],
-      enabledCount: ENABLED,
-      budget: BUDGET,
-    });
-    expect(map.size).toBe(2);
-    expect(map.get('a'.repeat(64))).toMatchObject({ kind: 'over-budget' });
-    expect(map.get('c'.repeat(64))).toMatchObject({ kind: 'over-budget' });
-    expect(map.get('b'.repeat(64))).toBeUndefined();
+  test('eligible ties use descending proposal hash, independent of payload hash and feed order', () => {
+    const a = request('a', 210, '1200000', { Hash: 'f'.repeat(64) });
+    const b = request('B', 210, '1200000', { Hash: '0'.repeat(64) });
+    for (const rows of [[a, b], [b, a]]) expect([...project(rows).keys()]).toEqual([a.Key]);
   });
 
-  test('non-finite payment_amounts are clamped to 0 so the running total stays useful', () => {
-    // Proposal A has a malformed payment_amount (non-numeric
-    // string → NaN after Number()). Without the clamp, the running
-    // total becomes NaN and no downstream row ever registers as
-    // over budget. With the clamp, we treat the unknowable row as
-    // 0 and keep checking the rest of the list.
-    //
-    // Setup: three passing proposals ranked A(200) → B(150) → C(120).
-    // A has malformed amount; B and C each request 80 SYS against a
-    // 100 SYS ceiling. Expected over-budget rows: C (running = 0
-    // + 80 + 80 = 160 > 100 at C). B stays inside the budget.
-    const map = computeOverBudgetMap({
-      proposals: [
-        { Key: 'a'.repeat(64), payment_amount: 'NOT_A_NUMBER', AbsoluteYesCount: 200 },
-        { Key: 'b'.repeat(64), payment_amount: 80, AbsoluteYesCount: 150 },
-        { Key: 'c'.repeat(64), payment_amount: 80, AbsoluteYesCount: 120 },
-      ],
-      enabledCount: 1000,
-      budget: 100,
-    });
-    expect(map.has('a'.repeat(64))).toBe(false);
-    expect(map.has('b'.repeat(64))).toBe(false);
-    expect(map.has('c'.repeat(64))).toBe(true);
+  test('110% ceiling rounds down in satoshis, subject to the maximum', () => {
+    expect(candidateLimit('0.00000019')).toBe(20n);
+    expect(candidateLimit(5_000_000)).toBe(500_000_000_000_000n);
+    const exact = request('a', 210, '2200000.00000000');
+    expect(project([exact]).size).toBe(0);
+    expect(project([{ ...exact, payment_amount: '2200000.00000001' }]).size).toBe(1);
+    expect(project([request('b', 220, '2199999.99999999'), request('a', 210, 1e-8)]).size).toBe(0);
+    expect(project([request('b', 220, '2199999.99999999'), request('a', 210, '0.00000002')]).size).toBe(1);
   });
 
-  test('Keys are stored lowercased so callers can look up case-insensitively', () => {
-    const MIXED = `${'A'.repeat(32)}${'b'.repeat(32)}`;
-    const map = computeOverBudgetMap({
-      proposals: [
-        p({ Key: 'b'.repeat(64), payment_amount: 80, AbsoluteYesCount: 200 }),
-        p({ Key: MIXED, payment_amount: 80, AbsoluteYesCount: 150 }),
-      ],
-      enabledCount: ENABLED,
-      budget: BUDGET,
-    });
-    expect(map.get(MIXED.toLowerCase())).toMatchObject({ kind: 'over-budget' });
+  test('window includes exactly two hours of grace on both sides, ignoring ineligible rows', () => {
+    const target = request('a', 210, '2200000');
+    const future = request('b', 230, '100', { start_epoch: payout + 7200, end_epoch: payout + 9000 });
+    const expired = request('c', 240, '100', { start_epoch: payout - 9000, end_epoch: payout - 7200 });
+    expect(project([target, future]).has(target.Key)).toBe(true);
+    expect(project([target, expired]).has(target.Key)).toBe(true);
+    expect(project([target, { ...future, start_epoch: payout + 7201 },
+      { ...expired, end_epoch: payout - 7201 }, request('d', 209, '2000000'), { ObectType: 2 }]).size).toBe(0);
+  });
+
+  test('unverifiable candidates and budgets disable the projection instead of inventing headroom', () => {
+    const p = request('a', 220, '2000');
+    expect(computeOverBudgetMap()).toBeNull();
+    expect(project([p, p])).toBeNull();
+    expect(project([{ ...p, AbsoluteYesCount: 209, fCachedFunding: true }])).toBeNull();
+    for (const invalid of [null, NaN, -1, 0, '1.000000001', '1e-8', '3 SYS', ' 50']) {
+      expect(project([p], { budget: invalid })).toBeNull();
+      expect(project([{ ...p, payment_amount: invalid }])).toBeNull();
+    }
+    for (const changes of [{ Key: 'abc' }, { fCachedValid: false }, { payment_address: null },
+      { fCachedFunding: false }, { AbsoluteYesCount: '2000' }]) {
+      expect(project([{ ...p, ...changes }])).toBeNull();
+    }
+    expect(project([p], { nextSuperblock: context.height })).toBeNull();
+    expect(project([p], { minQuorum: null })).toBeNull();
+  });
+
+  test('only a recent same-chain snapshot can support a projection', () => {
+    const now = context.observedAt * 1000;
+    expect(currentFundingContext(context, now + 120000)).toEqual(context);
+    expect(currentFundingContext(context, now + 120001)).toBeNull();
+    expect(currentFundingContext(context, now - 30001)).toBeNull();
+    expect(currentFundingContext({ ...context, chain: 'test' }, now)).toBeNull();
+    expect(currentFundingContext({ ...context, bestBlockHash: 'invalid' }, now)).toBeNull();
   });
 });
 
-describe('marginChip', () => {
-  test('returns null when enabledCount is unknown', () => {
-    expect(
-      marginChip({
-        proposal: { AbsoluteYesCount: 100 },
-        enabledCount: 0,
-      })
-    ).toBeNull();
-  });
-
-  test('returns null outside the margin band', () => {
-    // 15% support — well above the 10% line and outside the
-    // 1.5% window.
-    expect(
-      marginChip({
-        proposal: { AbsoluteYesCount: 150 },
-        enabledCount: 1000,
-      })
-    ).toBeNull();
-    // 8.4% support — below the line and outside the window.
-    expect(
-      marginChip({
-        proposal: { AbsoluteYesCount: 84 },
-        enabledCount: 1000,
-      })
-    ).toBeNull();
-  });
-
-  test('above-line, within margin → margin-thin tone', () => {
-    // 11% support → 1% above the line.
-    const chip = marginChip({
-      proposal: { AbsoluteYesCount: 110 },
-      enabledCount: 1000,
-    });
-    expect(chip).not.toBeNull();
-    expect(chip.kind).toBe('margin-thin');
-    expect(chip.label).toMatch(/slim margin/i);
-  });
-
-  test('below-line, within margin → margin-near tone', () => {
-    // 9% support → 1% below the line.
-    const chip = marginChip({
-      proposal: { AbsoluteYesCount: 90 },
-      enabledCount: 1000,
-    });
-    expect(chip).not.toBeNull();
-    expect(chip.kind).toBe('margin-near');
-    expect(chip.label).toMatch(/close to passing/i);
-  });
-
-  test('boundary: exactly MARGIN_WARNING_PERCENT away still lights the chip', () => {
-    const above = marginChip({
-      proposal: {
-        AbsoluteYesCount: (PASSING_SUPPORT_PERCENT + MARGIN_WARNING_PERCENT) * 10,
-      },
-      enabledCount: 1000,
-    });
-    expect(above).not.toBeNull();
-    expect(above.kind).toBe('margin-thin');
-  });
-
-  test('support at exactly the 10% threshold reads as "Close to passing" (matches ProposalRow\'s support > 10 pass check)', () => {
-    // Core's pass logic is strict >10%, so a row at exactly 10%
-    // is NOT passing. The chip must agree — otherwise the row
-    // shows "not enough votes" paired with "just above the pass
-    // threshold" copy, which is confusing.
-    const chip = marginChip({
-      proposal: { AbsoluteYesCount: 100 },
-      enabledCount: 1000,
-    });
-    expect(chip).not.toBeNull();
-    expect(chip.kind).toBe('margin-near');
-    expect(chip.label).toMatch(/close to passing/i);
-  });
-});
 
 describe('tier constants are sane relative to each other', () => {
   // Guard against someone accidentally reordering the closing
